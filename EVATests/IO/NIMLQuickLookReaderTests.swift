@@ -111,4 +111,27 @@ struct NIMLQuickLookReaderTests {
         try Data("<NOTE>file reader</NOTE>".utf8).write(to: url)
         #expect(try NIMLQuickLookReader.read(from: url).fileName == url.lastPathComponent)
     }
+
+    @Test func registersNIMLForFinderPreviewAndThumbnails() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for target in ["EVA", "EVAQuickLook", "EVAThumbnail"] {
+            let data = try Data(contentsOf: root.appendingPathComponent("\(target)/Info.plist"))
+            let plist = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+            let declarations = try #require(plist["UTImportedTypeDeclarations"] as? [[String: Any]])
+            let niml = try #require(declarations.first { $0["UTTypeIdentifier"] as? String == "org.afni.niml" })
+            let tags = try #require(niml["UTTypeTagSpecification"] as? [String: Any])
+            #expect(tags["public.filename-extension"] as? [String] == ["niml", "niml.dset"])
+            // Binary NIML must not be advertised as XML-only data.
+            let parents = try #require(niml["UTTypeConformsTo"] as? [String])
+            #expect(parents.contains("public.data"))
+            #expect(!parents.contains("public.xml"))
+            if target != "EVA" {
+                let extensionInfo = try #require(plist["NSExtension"] as? [String: Any])
+                let attributes = try #require(extensionInfo["NSExtensionAttributes"] as? [String: Any])
+                let supported = try #require(attributes["QLSupportedContentTypes"] as? [String])
+                #expect(supported.contains("org.afni.niml"))
+            }
+        }
+    }
 }
