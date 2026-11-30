@@ -140,6 +140,11 @@ Clean-room implementation guidance:
 
 - The first valid artifact epoch may be used as a reference, or a robust
   reference may be built from early valid epochs.
+- For slice acquisition schedules, select and rebuild the reference separately
+  for each distinct acquisition time within the TR. Only epochs at that same
+  acquisition time may contribute to its reference; waveform differences between
+  acquisition times must not drive timing estimates. Keep the single-reference
+  behavior for whole-volume epochs and share each estimated shift across channels.
 - Search only within a small bounded neighborhood around each trigger.
 - The similarity measure should be correlation or squared error after removing
   a local mean.
