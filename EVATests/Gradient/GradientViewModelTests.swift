@@ -20,6 +20,52 @@ import SwiftUI
 
 struct GradientViewModelTests {
     @MainActor
+    @Test func multipleProtectedCodesMergeWindowsAndValidateEverySelection() throws {
+        let vm = GradientViewModel(store: RecordingStore()); vm.method = .farm
+        vm.eventProtectionEnabled = true
+        vm.eventProtectionMarkerCodes = ["A", "B"]
+        vm.eventProtectionStartMilliseconds = -125
+        vm.eventProtectionEndMilliseconds = 375
+        let base = GradientCoverageTests.periodicGradientSignal(nTR: 40)
+        let events = [("A", 1.0), ("B", 1.25), ("B", 2.0), ("Ignored", 3.0)].enumerated().map { i, item in
+            MFFEvent(id: "event\(i)", code: item.0, beginTimeSeconds: item.1, rawBeginTime: "", sourceFile: "test")
+        }
+        let signal = base.replacingEvents(events)
+        #expect(try vm.eventProtectionPolicy(for: signal)?.protectedIntervals == [0.875..<1.625, 1.875..<2.375])
+        vm.setEventProtectionCode("A", selected: false)
+        #expect(try vm.eventProtectionPolicy(for: signal)?.protectedIntervals == [1.125..<1.625, 1.875..<2.375])
+        vm.setEventProtectionCode("missing", selected: true)
+        #expect(vm.eventProtectionValidationMessage(for: signal)?.contains("missing") == true)
+        #expect(throws: GradientCorrectionError.self) { try vm.eventProtectionPolicy(for: signal) }
+        vm.eventProtectionMarkerCodes = []
+        #expect(vm.eventProtectionValidationMessage(for: signal) != nil)
+    }
+
+    @MainActor
+    @Test func multipleProtectedCodesRoundTripAndLegacySingleCodeRestores() {
+        let vm = GradientViewModel(store: RecordingStore()); vm.method = .farm
+        vm.eventProtectionEnabled = true
+        vm.eventProtectionCodeEntry = "  Response, \"left\"  "
+        vm.addEventProtectionCodeEntry()
+        vm.eventProtectionCodeEntry = "Stim"
+        vm.addEventProtectionCodeEntry()
+        #expect(vm.eventProtectionMarkerCodes == ["Stim", "Response, \"left\""])
+        #expect(vm.eventProtectionCodeEntry.isEmpty)
+        let restored = GradientViewModel(store: RecordingStore())
+        restored.apply(parameters: vm.parameters)
+        #expect(restored.eventProtectionEnabled)
+        #expect(restored.eventProtectionMarkerCodes == vm.eventProtectionMarkerCodes)
+        restored.apply(parameters: ["method": "FARM", "eventProtectionEnabled": "true", "eventProtectionMarkerCode": "Legacy"])
+        #expect(restored.eventProtectionMarkerCodes == ["Legacy"])
+        restored.apply(parameters: ["method": "FARM", "eventProtectionEnabled": "true", "eventProtectionMarkerCodes": "invalid", "eventProtectionMarkerCode": "Legacy"])
+        #expect(restored.eventProtectionMarkerCodes.isEmpty)
+        #expect(restored.eventProtectionValidationMessage(for: nil) != nil)
+        restored.apply(parameters: ["method": "FARM"])
+        #expect(!restored.eventProtectionEnabled)
+        #expect(restored.eventProtectionMarkerCodes == ["Stim"])
+    }
+
+    @MainActor
     @Test func eventProtectionIsOptionalEditableAndReplaysWithoutLeakingState() throws {
         let vm = GradientViewModel(store: RecordingStore())
         vm.method = .farm
@@ -27,7 +73,7 @@ struct GradientViewModelTests {
         #expect(!vm.eventProtectionEnabled)
         #expect(try vm.eventProtectionPolicy(for: signal) == nil)
         vm.eventProtectionEnabled = true
-        vm.eventProtectionMarkerCode = "TR"
+        vm.eventProtectionMarkerCodes = ["TR"]
         vm.eventProtectionPreset = .preAndPost
         #expect(vm.eventProtectionStartMilliseconds == -200)
         #expect(vm.eventProtectionEndMilliseconds == 800)
@@ -40,7 +86,7 @@ struct GradientViewModelTests {
         let restored = GradientViewModel(store: RecordingStore())
         restored.apply(parameters: vm.parameters)
         #expect(restored.eventProtectionEnabled)
-        #expect(restored.eventProtectionMarkerCode == "TR")
+        #expect(restored.eventProtectionMarkerCodes == ["TR"])
         #expect(restored.eventProtectionStartMilliseconds == -123.5)
         #expect(restored.eventProtectionEndMilliseconds == 456.25)
         restored.apply(parameters: ["method": "FARM"])
@@ -62,9 +108,9 @@ struct GradientViewModelTests {
         #expect(throws: GradientCorrectionError.self) { try vm.eventProtectionPolicy(for: signal) }
         vm.eventProtectionEndMilliseconds = .infinity
         #expect(vm.eventProtectionValidationMessage(for: signal) != nil)
-        vm.eventProtectionPreset = .standard; vm.eventProtectionMarkerCode = "missing"
+        vm.eventProtectionPreset = .standard; vm.eventProtectionMarkerCodes = ["missing"]
         #expect(vm.eventProtectionValidationMessage(for: signal)?.contains("missing") == true)
-        vm.eventProtectionMarkerCode = "Stim"; vm.eventProtectionStartMilliseconds = 10_000; vm.eventProtectionEndMilliseconds = 11_000
+        vm.eventProtectionMarkerCodes = ["Stim"]; vm.eventProtectionStartMilliseconds = 10_000; vm.eventProtectionEndMilliseconds = 11_000
         #expect(vm.eventProtectionValidationMessage(for: signal)?.contains("overlap") == true)
         vm.eventProtectionEnabled = false
         #expect(vm.eventProtectionValidationMessage(for: signal) == nil)
@@ -75,12 +121,15 @@ struct GradientViewModelTests {
     @MainActor
     @Test func eventProtectionFlowsIntoEEGAndDifferentRatePNSCorrection() async throws {
         let base = GradientCoverageTests.periodicGradientSignal(nTR: 40)
-        let signal = base.replacingEvents(base.events + [MFFEvent(id: "stim", code: "Stim", beginTimeSeconds: 2, rawBeginTime: "", sourceFile: "test")])
+        let signal = base.replacingEvents(base.events + [
+            MFFEvent(id: "stim", code: "Stim", beginTimeSeconds: 2, rawBeginTime: "", sourceFile: "test"),
+            MFFEvent(id: "response", code: "Response", beginTimeSeconds: 2.5, rawBeginTime: "", sourceFile: "test")])
         let pns = MFFSignalData(signalURL: URL(fileURLWithPath: "/tmp/pns.bin"), signalType: "PNS",
                                 numberOfChannels: 1, samplingRate: 500, duration: 4, recordingStartTime: nil,
                                 events: [], data: [stride(from: 0, to: 4000, by: 2).map { signal.data[0][$0] }])
         let vm = GradientViewModel(store: RecordingStore()); vm.method = .farm; vm.trMarkerCode = "TR"
         vm.donorVolumes = 6; vm.minimumCorrelatedDonors = 2; vm.eventProtectionEnabled = true
+        vm.eventProtectionMarkerCodes = ["Stim", "Response"]
         vm.eventProtectionStartMilliseconds = -50; vm.eventProtectionEndMilliseconds = 150
         await vm.apply(to: signal, pnsSignal: pns)
         #expect(!vm.statusIsError)

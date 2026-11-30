@@ -44,7 +44,13 @@ nonisolated struct ReleaseNote: Identifiable, Equatable {
 
     var formattedDate: String? {
         guard let date else { return nil }
-        return date.formatted(date: .abbreviated, time: .omitted)
+        // Front matter contains a calendar date parsed at UTC midnight, not a
+        // local instant. Keep its day when displaying it west of UTC as well.
+        return date.formatted(Date.FormatStyle(
+            date: .abbreviated, time: .omitted,
+            calendar: Calendar(identifier: .gregorian),
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        ))
     }
 }
 

@@ -209,11 +209,15 @@ selection is reported in `protectedTemporalTargets`, not as a correlation-shorta
 warning. Without sufficient eligible donors, the target remains uncorrected.
 
 The FASTR/FARM UI exposes this as **Protect event responses**, off by default.
-Users select or enter an event code and choose a preset or edit start/end offsets
+Users select or add one or more event codes and choose a preset or edit start/end offsets
 in milliseconds relative to event onset, including negative starts. Presets cover
 0–400, 0–800, 0–1200, 0–2000 and −200–800 ms. The end is exclusive. Intervals are
 snapped outward to native EEG samples, clipped to the recording and merged.
-The same seconds intervals apply to PNS even at a different sampling rate.
+The same range applies to every selected code; overlapping windows across codes
+are merged. Every selected code must exist in the recording. Codes are stored as
+a JSON array in history, preserving punctuation; legacy single-code history is
+restored as a one-element selection. The same seconds intervals apply to PNS even
+at a different sampling rate.
 Enabling the option excludes protected donors for FASTR as well as FARM; FARM
 also changes selection for protected targets. The UI policy uses a 90-second
 maximum donor distance and a four-donor minimum. Missing events, invalid ranges,
@@ -226,6 +230,11 @@ preserves responses. Alignment, fitted scaling, OBS and ANC remain separate,
 potentially waveform-dependent operations. A longer window also reduces the
 available donor pool and may increase residual artifact. No universal protection
 window is enabled automatically.
+
+The protection help explains donor shortages and the limits of donor-selection
+protection. FARM additionally explains response-sensitive selection outside
+protected targets and the observed possibility of output changes outside the
+protected response windows when alignment is enabled.
 
 Target and donor bounds must use the final extraction window after alignment
 padding and ownership support are resolved. A target with no valid extraction

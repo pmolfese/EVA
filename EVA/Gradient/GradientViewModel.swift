@@ -356,10 +356,28 @@ final class GradientViewModel {
 
     // MARK: Event protection (opt-in, FASTR and FARM)
     var eventProtectionEnabled = false
-    var eventProtectionMarkerCode = "Stim"
+    var eventProtectionMarkerCodes = ["Stim"]
+    var eventProtectionCodeEntry = ""
     var eventProtectionStartMilliseconds = 0.0
     var eventProtectionEndMilliseconds = 800.0
     var supportsEventProtection: Bool { method == .fastr || method == .farm }
+    var eventProtectionHelp: String {
+        let common = "Protect the selected event codes using one shared time window. Overlapping windows are merged. Longer windows or more codes leave fewer donors and may increase residual artifact; targets with too few donors remain uncorrected. Protection controls donor selection only: alignment, fitted scaling, OBS and ANC can still affect responses."
+        guard method == .farm else { return common }
+        return common + " FARM uses fixed temporal donors for protected targets; outside protection, correlation selection remains response-sensitive. Tests with alignment preserved responses closely inside protected windows, but some configurations changed output elsewhere. Protection is not a guarantee of signal preservation throughout the recording."
+    }
+
+    func setEventProtectionCode(_ code: String, selected: Bool) {
+        eventProtectionMarkerCodes.removeAll { $0 == code }
+        if selected { eventProtectionMarkerCodes.append(code) }
+    }
+
+    func addEventProtectionCodeEntry() {
+        let code = eventProtectionCodeEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return }
+        if !eventProtectionMarkerCodes.contains(code) { eventProtectionMarkerCodes.append(code) }
+        eventProtectionCodeEntry = ""
+    }
     var eventProtectionPreset: GradientProtectionWindowPreset {
         get {
             GradientProtectionWindowPreset.allCases.first {
@@ -380,12 +398,15 @@ final class GradientViewModel {
               eventProtectionStartMilliseconds < eventProtectionEndMilliseconds else {
             return "Protection start and end must be finite, with start earlier than end."
         }
-        guard !eventProtectionMarkerCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "Select or enter an event code to protect."
+        guard !eventProtectionMarkerCodes.isEmpty,
+              eventProtectionMarkerCodes.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            return "Select or add at least one event code to protect."
         }
         guard let signal else { return "Load a recording to select protected events." }
-        let events = signal.events.filter { $0.code == eventProtectionMarkerCode }
-        guard !events.isEmpty else { return "No \(eventProtectionMarkerCode) events in this recording." }
+        let codes = Set(eventProtectionMarkerCodes)
+        let missing = codes.subtracting(Set(signal.events.map(\.code))).sorted()
+        guard missing.isEmpty else { return "No events for selected codes: \(missing.joined(separator: ", "))." }
+        let events = signal.events.filter { codes.contains($0.code) }
         guard events.allSatisfy({ $0.beginTimeSeconds.isFinite }) else {
             return "Protected events must have finite onset times."
         }
@@ -401,7 +422,8 @@ final class GradientViewModel {
         let rate = signal.samplingRate
         guard rate.isFinite, rate > 0, let count = signal.data.first?.count, count > 0 else { return [] }
         let duration = Double(count) / rate
-        let windows = signal.events.filter { $0.code == eventProtectionMarkerCode }.compactMap { event -> Range<Double>? in
+        let codes = Set(eventProtectionMarkerCodes)
+        let windows = signal.events.filter { codes.contains($0.code) }.compactMap { event -> Range<Double>? in
             let start = max(0, min(duration, event.beginTimeSeconds + eventProtectionStartMilliseconds / 1000))
             let end = max(0, min(duration, event.beginTimeSeconds + eventProtectionEndMilliseconds / 1000))
             guard start.isFinite, end.isFinite, start < end else { return nil }
@@ -1038,7 +1060,10 @@ final class GradientViewModel {
             params["correlationSearchWindow"] = "\(correlationSearchWindow)"
             if supportsEventProtection {
                 params["eventProtectionEnabled"] = "\(eventProtectionEnabled)"
-                params["eventProtectionMarkerCode"] = eventProtectionMarkerCode
+                // JSON preserves codes containing commas, quotes or spaces.
+                params["eventProtectionMarkerCodes"] = String(
+                    decoding: (try? JSONEncoder().encode(eventProtectionMarkerCodes)) ?? Data("[]".utf8),
+                    as: UTF8.self)
                 params["eventProtectionStartMilliseconds"] = String(eventProtectionStartMilliseconds)
                 params["eventProtectionEndMilliseconds"] = String(eventProtectionEndMilliseconds)
             }
@@ -1191,7 +1216,13 @@ final class GradientViewModel {
         correlationSearchWindow = p["correlationSearchWindow"].flatMap(Int.init) ?? 240
         // A historical step must never inherit protection from a previous run.
         eventProtectionEnabled = p["eventProtectionEnabled"] == "true"
-        eventProtectionMarkerCode = p["eventProtectionMarkerCode"] ?? "Stim"
+        if let encoded = p["eventProtectionMarkerCodes"] {
+            // A malformed list must fail validation, not silently protect a different code.
+            eventProtectionMarkerCodes = (try? JSONDecoder().decode([String].self, from: Data(encoded.utf8))) ?? []
+        } else {
+            eventProtectionMarkerCodes = [p["eventProtectionMarkerCode"] ?? "Stim"]
+        }
+        eventProtectionCodeEntry = ""
         eventProtectionStartMilliseconds = p["eventProtectionStartMilliseconds"].flatMap(Double.init) ?? 0
         eventProtectionEndMilliseconds = p["eventProtectionEndMilliseconds"].flatMap(Double.init) ?? 800
 

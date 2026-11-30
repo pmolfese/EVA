@@ -944,20 +944,42 @@ extension WaveformView {
     func mriEventProtection(for signal: MFFSignalData?) -> some View {
         if gradient.supportsEventProtection {
             VStack(alignment: .leading, spacing: 6) {
-                Toggle("Protect event responses", isOn: $gradient.eventProtectionEnabled)
-                    .font(.caption.weight(.semibold))
-                    .help("Optional: exclude event windows from donor templates and use fixed temporal donors for overlapping targets. Alignment, scaling, OBS and ANC remain separate settings.")
+                HStack {
+                    Toggle("Protect event responses", isOn: $gradient.eventProtectionEnabled)
+                        .font(.caption.weight(.semibold))
+                    Image(systemName: "info.circle")
+                        .accessibilityLabel("Event protection limitations")
+                        .help(gradient.eventProtectionHelp)
+                }
+                .help(gradient.eventProtectionHelp)
                 if gradient.eventProtectionEnabled {
                     HStack {
-                        Text("Event code").font(.caption)
-                        TextField("Event code", text: $gradient.eventProtectionMarkerCode)
+                        Menu("Choose events") {
+                            ForEach(signal.map(eventCodeCounts) ?? [], id: \.code) { entry in
+                                Toggle("\(entry.code) (\(entry.count))", isOn: Binding(
+                                    get: { gradient.eventProtectionMarkerCodes.contains(entry.code) },
+                                    set: { gradient.setEventProtectionCode(entry.code, selected: $0) }))
+                            }
+                        }
+                        TextField("Add event code", text: $gradient.eventProtectionCodeEntry)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 100)
-                        Menu("Choose event") {
-                            ForEach(signal.map(eventCodeCounts) ?? [], id: \.code) { entry in
-                                Button("\(entry.code) (\(entry.count))") {
-                                    gradient.eventProtectionMarkerCode = entry.code
+                            .onSubmit { gradient.addEventProtectionCodeEntry() }
+                        Button("Add") { gradient.addEventProtectionCodeEntry() }
+                            .disabled(gradient.eventProtectionCodeEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], alignment: .leading) {
+                        ForEach(Array(Set(gradient.eventProtectionMarkerCodes)).sorted(), id: \.self) { code in
+                            HStack {
+                                Text(code).font(.caption).textSelection(.enabled)
+                                Button {
+                                    gradient.setEventProtectionCode(code, selected: false)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
                                 }
+                                .buttonStyle(.borderless)
+                                .help("Remove \(code) from protection")
+                                .accessibilityLabel("Remove \(code) from protection")
                             }
                         }
                     }
@@ -966,11 +988,12 @@ extension WaveformView {
                             Button(preset.label) { gradient.eventProtectionPreset = preset }
                         }
                     }
+                    .help(gradient.eventProtectionHelp)
                     mriDoubleRow("Protection start", value: $gradient.eventProtectionStartMilliseconds,
                                  suffix: "ms", help: "Relative to each selected event onset. Negative values protect time before the event.")
                     mriDoubleRow("Protection end", value: $gradient.eventProtectionEndMilliseconds,
                                  suffix: "ms", help: "Relative to each selected event onset. Must be later than the start; the end is excluded.")
-                    Text("Select a preset or enter a range covering the expected response. Longer windows leave fewer donors.")
+                    Text("One range applies to all selected codes. Select a preset or enter a range covering the expected responses. More codes or longer windows leave fewer donors.")
                         .font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let message = gradient.eventProtectionValidationMessage(for: signal) {
