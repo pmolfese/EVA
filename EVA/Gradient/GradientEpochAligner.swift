@@ -58,7 +58,7 @@ nonisolated struct GradientEpochAlignment: Sendable {
 
 nonisolated enum GradientEpochAligner {
 
-    /// Epochs contributing to the rebuilt reference shape after each pass.
+    /// Epochs per acquisition time contributing to the rebuilt reference after each pass.
     private static let referenceEpochCap = 16
 
     /// A lag at which the reference correlates with itself at least this well,
@@ -135,10 +135,12 @@ nonisolated enum GradientEpochAligner {
         return nil
     }
 
-    /// Estimates per-epoch alignment against a reference artifact shape.
+    /// Estimates per-epoch alignment against a reference for its acquisition time.
     ///
-    /// Two passes: the first aligns every epoch to the earliest in-bounds epoch,
-    /// then the reference is rebuilt as the average of the aligned early epochs
+    /// Each acquisition time has its own reference, so different slice artifact
+    /// shapes cannot be mistaken for clock shifts. Within each acquisition time,
+    /// two passes first align to its earliest in-bounds epoch,
+    /// then rebuild the reference as the average of its aligned early epochs
     /// and every epoch is aligned again. Averaging the reference makes the
     /// estimate robust to the first epoch happening to be atypical. When
     /// sub-sample offsets are estimated, the rebuilt reference is assembled from
@@ -180,91 +182,92 @@ nonisolated enum GradientEpochAligner {
             return window
         }
 
-        guard let firstStart = (0..<epochCount).lazy
-            .compactMap({ layout.windowStart(of: $0) })
-            .first
-        else {
-            return GradientEpochAlignment(
-                integerShifts: integerShifts,
-                fractionalShifts: fractionalShifts
-            )
+        var epochsByAcquisitionTime = [[Int]](repeating: [], count: layout.slicesPerVolume)
+        for epoch in 0..<epochCount {
+            epochsByAcquisitionTime[layout.slicePosition[epoch]].append(epoch)
         }
-        var reference = meanRemovedWindow(at: firstStart)
+        for epochs in epochsByAcquisitionTime {
+            guard let firstStart = epochs.lazy
+                .compactMap({ layout.windowStart(of: $0) })
+                .first
+            else { continue }
+            var reference = meanRemovedWindow(at: firstStart)
 
-        for _ in 0..<max(1, passes) {
-            for epoch in 0..<epochCount {
-                var scores: [Int: Double] = [:]
-                var bestShift = 0
-                var bestScore = -Double.infinity
+            for _ in 0..<max(1, passes) {
+                for epoch in epochs {
+                    var scores: [Int: Double] = [:]
+                    var bestShift = 0
+                    var bestScore = -Double.infinity
 
-                for shift in -searchRadius...searchRadius {
-                    guard let start = layout.windowStart(of: epoch, shift: shift) else { continue }
-                    let score = GradientDonorSelection.pearsonCorrelation(
-                        meanRemovedWindow(at: start),
-                        reference
-                    )
-                    scores[shift] = score
-                    if score > bestScore {
-                        bestScore = score
-                        bestShift = shift
-                    }
-                }
-
-                guard bestScore > -Double.infinity else {
-                    integerShifts[epoch] = 0
-                    fractionalShifts[epoch] = 0
-                    continue
-                }
-                var fraction = 0.0
-                if estimatesSubSample {
-                    if let start = layout.windowStart(of: epoch, shift: bestShift),
-                       let offset = interpolatedPeakOffset(
-                        referenceSignal: referenceSignal,
-                        reference: reference,
-                        start: start
-                       ) {
-                        fraction = offset
-                        // The interpolated peak may sit more than half a sample
-                        // from the integer Pearson winner; hand the whole sample
-                        // to the integer shift when that shift is allowed.
-                        let step = offset > 0.5 ? 1 : (offset < -0.5 ? -1 : 0)
-                        if step != 0,
-                           abs(bestShift + step) <= searchRadius,
-                           layout.windowStart(of: epoch, shift: bestShift + step) != nil {
-                            bestShift += step
-                            fraction -= Double(step)
-                        }
-                        fraction = min(max(fraction, -0.5), 0.5)
-                    } else {
-                        fraction = subSampleOffset(
-                            before: scores[bestShift - 1],
-                            peak: scores[bestShift],
-                            after: scores[bestShift + 1]
+                    for shift in -searchRadius...searchRadius {
+                        guard let start = layout.windowStart(of: epoch, shift: shift) else { continue }
+                        let score = GradientDonorSelection.pearsonCorrelation(
+                            meanRemovedWindow(at: start),
+                            reference
                         )
+                        scores[shift] = score
+                        if score > bestScore {
+                            bestScore = score
+                            bestShift = shift
+                        }
                     }
-                }
-                integerShifts[epoch] = bestShift
-                fractionalShifts[epoch] = fraction
-            }
 
-            // Rebuild the reference from the epochs as now aligned.
-            var accumulator = [Double](repeating: 0, count: length)
-            var used = 0
-            for epoch in 0..<epochCount {
-                guard used < referenceEpochCap else { break }
-                guard let start = layout.windowStart(of: epoch, shift: integerShifts[epoch]) else { continue }
-                var window = Array(referenceSignal[start..<(start + length)])
-                if abs(fractionalShifts[epoch]) > 1e-9 {
-                    window = GradientSincResampler.fractionalDelay(window, by: -fractionalShifts[epoch])
+                    guard bestScore > -Double.infinity else {
+                        integerShifts[epoch] = 0
+                        fractionalShifts[epoch] = 0
+                        continue
+                    }
+                    var fraction = 0.0
+                    if estimatesSubSample {
+                        if let start = layout.windowStart(of: epoch, shift: bestShift),
+                           let offset = interpolatedPeakOffset(
+                            referenceSignal: referenceSignal,
+                            reference: reference,
+                            start: start
+                           ) {
+                            fraction = offset
+                            // The interpolated peak may sit more than half a sample
+                            // from the integer Pearson winner; hand the whole sample
+                            // to the integer shift when that shift is allowed.
+                            let step = offset > 0.5 ? 1 : (offset < -0.5 ? -1 : 0)
+                            if step != 0,
+                               abs(bestShift + step) <= searchRadius,
+                               layout.windowStart(of: epoch, shift: bestShift + step) != nil {
+                                bestShift += step
+                                fraction -= Double(step)
+                            }
+                            fraction = min(max(fraction, -0.5), 0.5)
+                        } else {
+                            fraction = subSampleOffset(
+                                before: scores[bestShift - 1],
+                                peak: scores[bestShift],
+                                after: scores[bestShift + 1]
+                            )
+                        }
+                    }
+                    integerShifts[epoch] = bestShift
+                    fractionalShifts[epoch] = fraction
                 }
-                var total = 0.0
-                for value in window { total += Double(value) }
-                let mean = total / Double(length)
-                for index in 0..<length { accumulator[index] += Double(window[index]) - mean }
-                used += 1
-            }
-            if used > 0 {
-                reference = accumulator.map { Float($0 / Double(used)) }
+
+                // Rebuild using only epochs at this acquisition time, in volume order.
+                var accumulator = [Double](repeating: 0, count: length)
+                var used = 0
+                for epoch in epochs {
+                    guard used < referenceEpochCap else { break }
+                    guard let start = layout.windowStart(of: epoch, shift: integerShifts[epoch]) else { continue }
+                    var window = Array(referenceSignal[start..<(start + length)])
+                    if abs(fractionalShifts[epoch]) > 1e-9 {
+                        window = GradientSincResampler.fractionalDelay(window, by: -fractionalShifts[epoch])
+                    }
+                    var total = 0.0
+                    for value in window { total += Double(value) }
+                    let mean = total / Double(length)
+                    for index in 0..<length { accumulator[index] += Double(window[index]) - mean }
+                    used += 1
+                }
+                if used > 0 {
+                    reference = accumulator.map { Float($0 / Double(used)) }
+                }
             }
         }
 

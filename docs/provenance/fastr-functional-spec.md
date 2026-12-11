@@ -140,6 +140,11 @@ Clean-room implementation guidance:
 
 - The first valid artifact epoch may be used as a reference, or a robust
   reference may be built from early valid epochs.
+- For slice acquisition schedules, select and rebuild the reference separately
+  for each distinct acquisition time within the TR. Only epochs at that same
+  acquisition time may contribute to its reference; waveform differences between
+  acquisition times must not drive timing estimates. Keep the single-reference
+  behavior for whole-volume epochs and share each estimated shift across channels.
 - Search only within a small bounded neighborhood around each trigger.
 - The similarity measure should be correlation or squared error after removing
   a local mean.
@@ -181,6 +186,68 @@ For each target epoch, choose nearby epochs before and after the target. Use
 the configured window sizes. The target epoch itself should normally be excluded
 from a simple temporal-neighbor template unless a compatibility option
 explicitly includes it.
+
+In slice/group mode, donors must match the target's acquisition-group position
+across volumes. This applies to every strategy and all temporal fallbacks,
+including missing/quiet motion, empty motion donor lists and insufficient
+correlation matches. The donor count therefore counts matching group epochs,
+not adjacent slices. Volume-level behavior is unchanged. Optional donor policies
+add protection, distance and minimum-count restrictions; they cannot relax group
+matching. Existing callers may retain the `matchAcquisitionGroup` compatibility
+field, but false does not enable cross-group averaging.
+
+#### Optional event-protected target selection
+
+`GradientDonorPolicy.useTemporalDonorsForProtectedTargets` defaults to false.
+When enabled, correlation-ranked targets whose full extraction support overlaps
+`protectedIntervals` use nearest eligible temporal donors instead of target-side
+correlation selection. This includes alignment padding and interpolation support,
+using the same overlap calculation that excludes protected donors. Unprotected
+targets retain the configured correlation rule. Same-group matching, censoring,
+distance limits and the minimum donor count still apply. An intentional protected
+selection is reported in `protectedTemporalTargets`, not as a correlation-shortage
+warning. Without sufficient eligible donors, the target remains uncorrected.
+
+The FASTR/FARM UI exposes this as **Protect event responses**, off by default.
+Users select or add one or more event codes and choose a preset or edit start/end offsets
+in milliseconds relative to event onset, including negative starts. Presets cover
+0–400, 0–800, 0–1200, 0–2000 and −200–800 ms. The end is exclusive. Intervals are
+snapped outward to native EEG samples, clipped to the recording and merged.
+The same range applies to every selected code; overlapping windows across codes
+are merged. Every selected code must exist in the recording. Codes are stored as
+a JSON array in history, preserving punctuation; legacy single-code history is
+restored as a one-element selection. The same seconds intervals apply to PNS even
+at a different sampling rate.
+Enabling the option excludes protected donors for FASTR as well as FARM; FARM
+also changes selection for protected targets. The UI policy uses a 90-second
+maximum donor distance and a four-donor minimum. Missing events, invalid ranges,
+or windows outside the recording block correction rather than silently disabling
+protection. Settings are recorded in processing history; older steps restore
+protection off.
+
+This is donor-selection protection, not a guarantee that every correction stage
+preserves responses. Alignment, fitted scaling, OBS and ANC remain separate,
+potentially waveform-dependent operations. A longer window also reduces the
+available donor pool and may increase residual artifact. No universal protection
+window is enabled automatically.
+
+The protection help explains donor shortages and the limits of donor-selection
+protection. FARM additionally explains response-sensitive selection outside
+protected targets and the observed possibility of output changes outside the
+protected response windows when alignment is enabled.
+
+Target and donor bounds must use the final extraction window after alignment
+padding and ownership support are resolved. A target with no valid extraction
+or output interval is uncorrected, excluded from donors, and reported as an edge
+epoch. It must not receive a successful correction diagnostic.
+
+CPU channel tiles use a 512 MiB estimated working-buffer budget and at most one
+worker per active processor. The estimate includes dense windows/templates,
+residuals, scoring arrays, donor lists and OBS sample/Gram storage; the host
+budget also caps Metal tiles. Input/output recordings and shared epoch/pair
+metadata are outside this budget. A single channel is the minimum tile, so an
+exceptionally long or highly upsampled channel can exceed the estimate's budget;
+this is channel tiling, not streaming within a channel.
 
 At boundaries, prefer a documented edge policy:
 

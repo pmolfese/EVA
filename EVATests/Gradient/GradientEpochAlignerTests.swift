@@ -145,6 +145,70 @@ struct GradientEpochAlignerTests {
 
     // MARK: - Alignment on volume epochs
 
+    /// Distinct waveforms at irregular acquisition times. Timing drift is
+    /// independent of waveform identity; the expected phase is known exactly.
+    private func acquisitionFixture(drifting: Bool, changedGroup: Int? = nil) throws
+        -> (signal: [Float], layout: GradientEpochLayout, delays: [Double]) {
+        let offsets = [0.0, 0.097, 0.210]
+        let triggers = (0..<40).map { 200 + $0 * 320 }
+        var signal = [Float](repeating: 0, count: triggers.last! + 420)
+        let grid = try GradientEpochLayout.build(
+            volumeTriggers: triggers, sampleCount: signal.count,
+            acquisitionSchedule: .offsetsSeconds(offsets), samplingRate: 1000,
+            upsampleFactor: 1, relativeTriggerPosition: 0
+        )
+        var delays = [Double](repeating: 0, count: grid.count)
+        for epoch in 0..<grid.count {
+            let group = grid.slicePosition[epoch]
+            let delay = drifting ? 0.7 * sin(Double(grid.volumeIndex[epoch]) * 0.4) : 0
+            delays[epoch] = delay
+            for sample in 20..<85 {
+                let t = Double(sample) - delay
+                let frequency = group == changedGroup ? 0.23 : 0.10 + 0.025 * Double(group)
+                let envelope = exp(-pow((t - 45) / 8, 2))
+                signal[grid.triggers[epoch] + sample] = Float(
+                    2000 * envelope * sin(2 * .pi * frequency * t + Double(group) * 0.8)
+                )
+            }
+        }
+        return (signal, grid, delays)
+    }
+
+    @Test(arguments: [false, true])
+    func distinctAcquisitionShapesDoNotBecomeTimingShifts(drifting: Bool) throws {
+        let fixture = try acquisitionFixture(drifting: drifting)
+        let result = GradientEpochAligner.align(
+            referenceSignal: fixture.signal, layout: fixture.layout,
+            searchRadius: 2, estimatesSubSample: true
+        )
+        for group in 0..<fixture.layout.slicesPerVolume {
+            let epochs = (0..<fixture.layout.count).filter { fixture.layout.slicePosition[$0] == group }
+            let errors = epochs.map {
+                Double(result.integerShifts[$0]) + result.fractionalShifts[$0] - fixture.delays[$0]
+            }
+            // Each reference may fix a different constant phase; it must still
+            // track the known changing delay within that acquisition time.
+            let offset = drifting ? errors.reduce(0, +) / Double(errors.count) : 0
+            #expect(errors.allSatisfy { abs($0 - offset) < 0.02 }, "group \(group), errors \(errors)")
+        }
+    }
+
+    @Test func changingOneAcquisitionWaveformCannotMoveOtherAcquisitions() throws {
+        let original = try acquisitionFixture(drifting: true)
+        let changed = try acquisitionFixture(drifting: true, changedGroup: 1)
+        func estimate(_ signal: [Float]) -> GradientEpochAlignment {
+            GradientEpochAligner.align(
+                referenceSignal: signal, layout: original.layout,
+                searchRadius: 2, estimatesSubSample: true
+            )
+        }
+        let a = estimate(original.signal), b = estimate(changed.signal)
+        for epoch in 0..<original.layout.count where original.layout.slicePosition[epoch] != 1 {
+            #expect(a.integerShifts[epoch] == b.integerShifts[epoch])
+            #expect(a.fractionalShifts[epoch] == b.fractionalShifts[epoch])
+        }
+    }
+
     @Test func volumeEpochsDoNotSlipToTheNeighbouringSlice() throws {
         let recording = makeRecording(volumes: 30)
         var config = GradientCorrectionConfig()
