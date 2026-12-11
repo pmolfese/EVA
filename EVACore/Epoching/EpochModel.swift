@@ -16,7 +16,7 @@ nonisolated struct EpochSegment: Identifiable, Sendable {
     let startSample: Int
     let endSample: Int
     let stimulusOffsetSamples: Int
-    let category: String
+    var category: String
     let sourceCode: String
     let sourceTimeSeconds: Double
     let colorIndex: Int
@@ -26,9 +26,36 @@ nonisolated struct EpochSegment: Identifiable, Sendable {
     /// default so it joins the memberwise init while existing sites omit it.
     var subject: String? = nil
 
+    /// Other averages fed by this trial. Its visible category is the pooled group.
+    var additionalCategories: [String] = []
+
+    var averageCategories: [String] { [category] + additionalCategories }
+
     var id: String {
         // `subject` disambiguates grand-average segments that share category +
         // sample range across subjects.
         "\(startSample)-\(endSample)-\(category)-\(sourceCode)-\(sourceTimeSeconds)-\(contributingEpochCount)-\(subject ?? "")"
     }
+}
+
+extension Array where Element == EpochSegment {
+    /// Category-based analyses share the original sample ranges without copying signal data.
+    nonisolated var categoryContributions: [EpochSegment] {
+        guard contains(where: { !$0.additionalCategories.isEmpty }) else { return self }
+        return flatMap { segment in
+            segment.averageCategories.map { category in
+                var contribution = segment
+                contribution.category = category
+                contribution.additionalCategories = []
+                return contribution
+            }
+        }
+    }
+}
+
+// Stored as a string key on grouped raw segments in categories.xml.
+nonisolated struct EpochCategoryMembership: Codable, Sendable {
+    let sourceCode: String
+    let sourceTimeSeconds: Double
+    let additionalCategories: [String]
 }

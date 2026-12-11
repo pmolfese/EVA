@@ -91,6 +91,7 @@ struct PipelineSnapshot {
     var definedArtifacts: [DefinedArtifact] = []
 
     // Epoching.
+    var psaExclusionSummary = PSAExclusionSummary()
     var epochedSignal: MFFSignalData?
     var epochSegments: [EpochSegment] = []
     var isAveraged: Bool = false
@@ -165,6 +166,7 @@ enum PipelineSnapshotting {
             artifactCleaningSummaries: artifactVM.cleaningSummaries,
             artifactCleaningIsEnabled: artifactVM.cleaningIsEnabled,
             definedArtifacts: template.definedArtifacts,
+            psaExclusionSummary: epoching.psaExclusionSummary,
             epochedSignal: epoching.epochedSignal,
             epochSegments: epoching.epochSegments,
             isAveraged: epoching.isAveraged,
@@ -227,6 +229,7 @@ enum PipelineSnapshotting {
         epoching.decisionMatrixIsInSheet = false
         epoching.decisionMatrix = nil
         epoching.decisionMatrixNeedsRefresh = false
+        epoching.psaExclusionSummary = snapshot.psaExclusionSummary
         epoching.epochSegments = snapshot.epochSegments
         epoching.isAveraged = snapshot.isAveraged
         epoching.segmentedEpochSignal = snapshot.segmentedEpochSignal

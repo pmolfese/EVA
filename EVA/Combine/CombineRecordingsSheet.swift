@@ -398,7 +398,7 @@ struct CombineRecordingsSheet: View {
                 // Fuzzy auto-map category names across files (user-editable).
                 var rawByFile: [URL: [String]] = [:]
                 for input in inputs {
-                    rawByFile[input.url] = Array(Set(input.segments.map(\.category))).sorted()
+                    rawByFile[input.url] = Array(Set(input.segments.flatMap(\.averageCategories))).sorted()
                 }
                 let map = CategoryMatcher.autoMap(rawCategoriesByFile: rawByFile).map
                 return (inputs, summaries, map, failures)

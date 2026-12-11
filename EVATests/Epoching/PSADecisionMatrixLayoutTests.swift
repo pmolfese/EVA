@@ -25,7 +25,7 @@ final class PSADecisionMatrixLayoutTests: XCTestCase {
         let artifacts: [PSAArtifactEventDetail] = (0..<6).map { index -> PSAArtifactEventDetail in
             let method: String? = index == 0 ? "OBS" : nil
             return PSAArtifactEventDetail(eventID: "blink-\(index)", label: "Eye Blink", code: "blink",
-                                   relativeTimeSeconds: Double(index) * 0.08, hasCorrection: index == 0,
+                                   relativeTimeSeconds: Double(index) * 0.08, durationSeconds: index == 0 ? 0.06 : 0, hasCorrection: index == 0,
                                    isCorrected: index == 0, method: method,
                                    inputRMSMicrovolts: nil, outputRMSMicrovolts: nil, rmsChangeFraction: nil)
         }
@@ -40,12 +40,19 @@ final class PSADecisionMatrixLayoutTests: XCTestCase {
                                                 (900.0, 560.0, true, true, "cell"),
                                                 (1320.0, 820.0, false, false, "cell"),
                                                 (900.0, 560.0, true, false, "epoch"),
-                                                (900.0, 560.0, true, true, "channel")] {
+                                                (900.0, 560.0, true, true, "channel"),
+                                                (760.0, 480.0, true, false, "queue")] {
             let model = PSADecisionMatrixModel(preparation: preparation)
             switch selection {
             case "epoch": model.selectEpochs([0])
             case "channel": model.selectChannels([5])
             default: model.selectCell(.init(channelIndex: 5, epochIndex: 0))
+            }
+            if selection == "queue" {
+                model.layout = .rejectedQueue
+                model.channelOrder = .goodness
+                model.epochOrder = .goodness
+                model.setEpochDecision(.reject, epoch: 0)
             }
             let view = PSADecisionMatrixView(
                 model: model, isApplying: false, isRunningFullChannelHealth: false,

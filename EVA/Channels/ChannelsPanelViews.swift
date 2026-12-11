@@ -504,17 +504,9 @@ extension WaveformView {
                         qualityLabel: segHealth.qualityLabels[result.segmentID],
                         onLabel: { label in
                             segHealth.setQualityLabel(label, for: result.segmentID)
-                            if let model = epoching.decisionMatrix,
-                               model.preparation.segments.indices.contains(result.segmentIndex),
-                               SegmentHealthAnalyzer.segmentID(
-                                   index: result.segmentIndex,
-                                   segment: model.preparation.segments[result.segmentIndex]
-                               ) == result.segmentID {
-                                let index = result.segmentIndex
-                                model.applyWaveformQualityLabel(label, epoch: index)
-                            }
+                            decisionMatrix(for: result)?.applyWaveformQualityLabel(label, epoch: result.segmentIndex)
                         },
-                        isExcludedFromAverage: epoching.decisionMatrix?.resolvedEpochDecision(result.segmentIndex) == .reject,
+                        rejectionExplanation: decisionMatrix(for: result)?.rejectionExplanation(for: result.segmentIndex),
                         hoveredChannelIndex: recordingStore.selection.matrixHoverChannel,
                         decisionControls: waveformDecisionControls(for: result),
                         reviewRequest: recordingStore.selection.matrixReviewRequest

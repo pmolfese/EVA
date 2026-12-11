@@ -1038,7 +1038,7 @@ final class EpochingViewModel {
 
         if shouldAverage {
             phaseMessage = "Averaging…"
-            let colorIndices = Self.colorIndices(for: built.segments.map(\.category))
+            let colorIndices = Self.colorIndices(for: built.segments.flatMap(\.averageCategories))
             // Two sources, unioned here rather than in either caller: the
             // caller's own manual exclusions (Segment Health labels, which only
             // the interactive path has) and the committed reviewed exclusion,
@@ -1047,9 +1047,10 @@ final class EpochingViewModel {
             resolution = resolvedTrialExclusion(for: built.segments)
             let excluded = excludedSegmentIndices(built.segments)
                 .union(resolution?.excludedIndices ?? [])
+            let partial = resolution?.partialExclusions ?? [:]
             appliedExclusions = excluded
             let averageWorker = Task.detached(priority: .userInitiated) {
-                built.average(colorIndices: colorIndices, excludedIndices: excluded)
+                built.average(colorIndices: colorIndices, excludedIndices: excluded, partialExclusions: partial)
             }
             // Averaging creates new category segments. Keep built separately so later
             // SNR and rejection reporting can still inspect the original individual trials.
@@ -1163,7 +1164,7 @@ final class EpochingViewModel {
             // batch export reports the SNR of trials the operator excluded.
             let excluded = outcome.excludedSegmentIndices
             let snrWorker = Task.detached(priority: .userInitiated) {
-                built.categorySNR(excludedIndices: excluded)
+                built.categorySNR(excludedIndices: excluded, partialExclusions: outcome.trialExclusion?.partialExclusions ?? [:])
             }
             averageSNRByCategory = await withTaskCancellationHandler(
                 operation: { await snrWorker.value },

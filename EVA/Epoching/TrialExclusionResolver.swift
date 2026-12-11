@@ -182,7 +182,7 @@ nonisolated enum TrialExclusionResolver {
 
         for decision in reviewed {
             guard let segment = segments.first(where: {
-                $0.category == decision.category
+                $0.averageCategories.contains(decision.category)
                     && abs($0.sourceTimeSeconds - decision.sourceTimeSeconds) <= ExcludedTrial.timeToleranceSeconds
             }) else {
                 unmatched.append(decision)
@@ -336,6 +336,8 @@ nonisolated enum TrialExclusionResolver {
     struct Resolution: Sendable, Equatable {
         /// Positions in the `segments` array to drop from the average.
         var excludedIndices: Set<Int> = []
+        /// Category-specific Trials reviews may omit a contribution while keeping its sibling averages.
+        var partialExclusions: [Int: Set<String>] = [:]
         /// Recorded exclusions that matched no segment.
         var unresolved: [ExcludedTrial] = []
         /// Recorded exclusions whose position moved since the commit. Harmless
@@ -358,22 +360,20 @@ nonisolated enum TrialExclusionResolver {
 
         // Position within its own category, matching what the analyzer and the
         // UI number trials by, so `recordedIndex` is compared like with like.
-        var indexWithinCategory: [Int: Int] = [:]
-        var seenPerCategory: [String: Int] = [:]
+        var positionsByCategory: [String: [Int]] = [:]
         for (position, segment) in segments.enumerated() {
-            let next = seenPerCategory[segment.category, default: 0]
-            indexWithinCategory[position] = next
-            seenPerCategory[segment.category] = next + 1
+            for category in segment.averageCategories {
+                positionsByCategory[category, default: []].append(position)
+            }
         }
 
         var resolution = Resolution()
         for trial in step.excludedTrials {
-            guard let position = segments.firstIndex(where: {
-                trial.matches(
-                    category: $0.category,
-                    sourceCode: $0.sourceCode,
-                    sourceTimeSeconds: $0.sourceTimeSeconds
-                )
+            let positions = positionsByCategory[trial.category] ?? []
+            guard let index = positions.firstIndex(where: { position in
+                let segment = segments[position]
+                return trial.matches(category: trial.category, sourceCode: segment.sourceCode,
+                                     sourceTimeSeconds: segment.sourceTimeSeconds)
             }) else {
                 // A `.restored` trial that no longer exists is not a failure:
                 // it excluded nothing, so nothing about the average is in
@@ -381,10 +381,16 @@ nonisolated enum TrialExclusionResolver {
                 if trial.isExcluded { resolution.unresolved.append(trial) }
                 continue
             }
-            if trial.recordedIndex >= 0, indexWithinCategory[position] != trial.recordedIndex {
+            if trial.recordedIndex >= 0, index != trial.recordedIndex {
                 resolution.movedIndices.append(trial)
             }
-            if trial.isExcluded { resolution.excludedIndices.insert(position) }
+            if trial.isExcluded {
+                resolution.partialExclusions[positions[index], default: []].insert(trial.category)
+            }
+        }
+        for (position, excluded) in resolution.partialExclusions where excluded.count == segments[position].averageCategories.count {
+            resolution.excludedIndices.insert(position)
+            resolution.partialExclusions.removeValue(forKey: position)
         }
         return resolution
     }
@@ -421,7 +427,10 @@ nonisolated enum TrialExclusionResolver {
     ) -> [String: Int] {
         var out: [String: Int] = [:]
         for position in resolution.excludedIndices where segments.indices.contains(position) {
-            out[segments[position].category, default: 0] += 1
+            for category in segments[position].averageCategories { out[category, default: 0] += 1 }
+        }
+        for categories in resolution.partialExclusions.values {
+            for category in categories { out[category, default: 0] += 1 }
         }
         return out
     }

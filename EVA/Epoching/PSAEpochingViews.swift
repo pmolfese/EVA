@@ -1054,7 +1054,7 @@ extension WaveformView {
     /// Create Group; Cancel simply closes the popover.
     @ViewBuilder
     private func categoryGroupCodesPopoverBody(allSummaries: [EventSummary]) -> some View {
-        Text("Pools the selected codes/labels into one category for averaging. Each one stays individually selectable.")
+        Text("Review each trial once under the group name. Hover to see its event flag. Both the group and its members get averages.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -1389,8 +1389,7 @@ extension WaveformView {
 
     /// Creates a pooled group — each member code keeps its own category (set
     /// via `psaCategoryBinding`, untouched here); the group adds a second,
-    /// shared category on top, so both the group's segments and each member's
-    /// own segments get produced (see `selectedPSACategoriesByCode`).
+    /// shared category on top, so each trial can feed both averages (see `selectedPSACategoriesByCode`).
     func applyCategoryGroup() {
         let name = categoryGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, categoryGroupSelectedCodes.count >= 2 else { return }
@@ -1569,13 +1568,13 @@ extension WaveformView {
     /// SNR area (driven by `isComputingAverageSNR`) until this lands. Any prior
     /// SNR task is cancelled, and the result is only applied if the session is
     /// still current.
-    func computeAverageSNRInBackground(from base: PSABuildResult, excludedIndices: Set<Int>, sessionID: UUID) {
+    func computeAverageSNRInBackground(from base: PSABuildResult, excludedIndices: Set<Int>, partialExclusions: [Int: Set<String>] = [:], sessionID: UUID) {
         snrTask?.cancel()
         epoching.averageSNRByCategory = [:]
         epoching.isComputingAverageSNR = true
         snrTask = Task {
             let worker = Task.detached(priority: .utility) {
-                base.categorySNR(excludedIndices: excludedIndices)
+                base.categorySNR(excludedIndices: excludedIndices, partialExclusions: partialExclusions)
             }
             let result = await withTaskCancellationHandler(
                 operation: { await worker.value },
@@ -1705,7 +1704,7 @@ extension WaveformView {
                 catalog.append((event, artifact.name, summary))
             }
         }
-        for event in artifactVM.events where !definedEventIDs.contains(event.id) {
+        for event in artifactVM.events + psaUnreliableMRIEvents(in: sourceSignal) where definedEventIDs.insert(event.id).inserted {
             let label: String
             switch event.code {
             case EyeArtifactKind.blink.eventCode: label = "Eye Blink"
@@ -1730,6 +1729,7 @@ extension WaveformView {
                     label: item.label,
                     code: item.event.code,
                     relativeTimeSeconds: item.event.centerTimeSeconds - segment.sourceTimeSeconds,
+                    durationSeconds: item.event.durationSeconds ?? 0,
                     hasCorrection: hasCorrection,
                     isCorrected: corrected,
                     method: hasCorrection ? item.summary?.method.rawValue : nil,
@@ -1863,7 +1863,7 @@ extension WaveformView {
 
         var clauses: [String] = []
         if let resolution = epoching.trialExclusionResolution {
-            let count = resolution.excludedIndices.count
+            let count = resolution.excludedIndices.count + resolution.partialExclusions.count
             if count > 0 {
                 clauses.append("\(count) reviewed trial\(count == 1 ? "" : "s") excluded")
             }
@@ -1955,6 +1955,7 @@ extension WaveformView {
                 // included — SNR measured over trials that are not in the
                 // average describes an average nobody has.
                 excludedIndices: outcome.excludedSegmentIndices,
+                partialExclusions: outcome.trialExclusion?.partialExclusions ?? [:],
                 sessionID: sessionID
             )
         } else {
@@ -2104,8 +2105,10 @@ extension WaveformView {
             matrix.psaRejectionSettings = epoching.decisionMatrixRejectionSettings
             epoching.decisionMatrixNeedsRefresh = false
             epoching.showsSheet = reviewInSheet
-            epoching.showsDecisionMatrix = !reviewInSheet
-            epoching.statusMessage = "Review all epochs in the Decision Matrix. Rejected trials remain visible and are excluded only when averaging."
+            epoching.showsDecisionMatrix = !reviewInSheet && processingDefaults.autoOpenDecisionMatrixAfterSegmentation
+            if reviewInSheet || epoching.showsDecisionMatrix {
+                epoching.statusMessage = "Review all epochs in the Decision Matrix. Rejected trials remain visible and are excluded only when averaging."
+            }
             epoching.isApplying = false
             epoching.phaseMessage = nil
             return
@@ -2805,6 +2808,7 @@ extension WaveformView {
         // Freeze all choices before crossing the actor boundary. Subsequent UI edits
         // cannot change the inputs halfway through materialization/averaging.
         let snapshot = matrix.snapshot()
+        let partialExclusions = epoching.resolvedTrialExclusion(for: snapshot.preparation.segments)?.partialExclusions ?? [:]
         let sourceCount = snapshot.preparation.segments.count
         let shouldAvgRef = epoching.averageReference
         let shouldBaseline = epoching.baselineCorrected
@@ -2816,7 +2820,7 @@ extension WaveformView {
         epoching.segmentingProgress = 0
         psaTask?.cancel()
         psaTask = Task {
-            let materializeWorker = Task.detached(priority: .userInitiated) { snapshot.materializedResult() }
+            let materializeWorker = Task.detached(priority: .userInitiated) { snapshot.materializedResult(partialExclusions: partialExclusions) }
             guard let reviewed = await materializeWorker.value,
                   !Task.isCancelled, sessionID == recordingSessionID else {
                 epoching.isApplying = false
@@ -2827,7 +2831,7 @@ extension WaveformView {
             }
             epoching.segmentingProgress = 0.25
             epoching.phaseMessage = "Averaging…"
-            let colors = categoryColorIndices(for: reviewed.segments.map(\.category))
+            let colors = categoryColorIndices(for: reviewed.segments.flatMap(\.averageCategories))
             let averageWorker = Task.detached(priority: .userInitiated) {
                 reviewed.average(colorIndices: colors)
             }
@@ -2860,10 +2864,21 @@ extension WaveformView {
             // and rescue exclusions, and interpolation never stacks on itself.
             computeAverageSNRInBackground(from: reviewed, excludedIndices: [], sessionID: sessionID)
             let rejected = sourceCount - reviewed.segments.count
+            var rejectedByCategory: [String: Int] = [:]
+            for (index, segment) in snapshot.preparation.segments.enumerated() {
+                for category in segment.averageCategories where partialExclusions[index]?.contains(category) != true {
+                    rejectedByCategory[category, default: 0] += 1
+                }
+            }
+            for segment in reviewed.segments {
+                for category in segment.averageCategories { rejectedByCategory[category, default: 0] -= 1 }
+            }
+            epoching.psaExclusionSummary.recordExclusions(rejectedByCategory, reason: "Decision Matrix")
             PSAAveraging.commit(
                 averaged: display,
                 sourceSegmentCount: sourceCount,
                 excludedSegmentCount: rejected,
+                matrixRejectionLog: snapshot.rejectionLog,
                 statusMessage: averaged.message + suffix + " · \(rejected) rejected in Decision Matrix",
                 epoching: epoching,
                 segHealth: segHealth,
@@ -2886,7 +2901,7 @@ extension WaveformView {
             epoching.statusMessage = "No epochs are available to average."
             return nil
         }
-        let colorIndices = categoryColorIndices(for: result.segments.map(\.category))
+        let colorIndices = categoryColorIndices(for: result.segments.flatMap(\.averageCategories))
         return result.average(colorIndices: colorIndices, excludedIndices: excludedBadSegmentIndices(result.segments, requiresOptIn: false))
     }
 
@@ -2963,12 +2978,12 @@ extension WaveformView {
         let isAveraged = epoching.isAveraged
         // A saved matrix applies only to these exact raw samples and segment IDs.
         // Otherwise refresh from the raw epoch source without reusing stale cell decisions.
-        let reviewedSnapshot = epoching.decisionMatrix.flatMap { matrix in
+        let reviewedSnapshot = (isAveraged ? epoching.decisionMatrix : nil).flatMap { matrix in
             matrix.preparation.sourceSignal.dataRevision == base.signal.dataRevision
                 && matrix.preparation.segments.map(\.id) == base.segments.map(\.id)
                 ? matrix.snapshot() : nil
         }
-        let colorIndices = categoryColorIndices(for: base.segments.map(\.category))
+        let colorIndices = categoryColorIndices(for: base.segments.flatMap(\.averageCategories))
         // Segment Health labels and the committed reviewed exclusion are kept
         // apart on purpose: they average together, but `skippedLabeledBadSegments`
         // below counts only the labels, and folding the two would attribute
@@ -2987,10 +3002,10 @@ extension WaveformView {
             if isAveraged {
                 let averageWorker = Task.detached(priority: .userInitiated) {
                     if let reviewedSnapshot {
-                        guard let reviewed = reviewedSnapshot.materializedResult() else { return (Optional<PSABuildResult>.none, base) }
+                        guard let reviewed = reviewedSnapshot.materializedResult(partialExclusions: trialExclusion?.partialExclusions ?? [:]) else { return (Optional<PSABuildResult>.none, base) }
                         return (reviewed.average(colorIndices: colorIndices), reviewed)
                     }
-                    return (base.average(colorIndices: colorIndices, excludedIndices: excludedIndices), base)
+                    return (base.average(colorIndices: colorIndices, excludedIndices: excludedIndices, partialExclusions: trialExclusion?.partialExclusions ?? [:]), base)
                 }
                 let averagedOpt2 = await withTaskCancellationHandler(
                     operation: {
@@ -3019,7 +3034,7 @@ extension WaveformView {
             )
             guard !Task.isCancelled, sessionID == recordingSessionID else { return }
             if isAveraged {
-                computeAverageSNRInBackground(from: averageSource, excludedIndices: reviewedSnapshot == nil ? excludedIndices : [], sessionID: sessionID)
+                computeAverageSNRInBackground(from: averageSource, excludedIndices: reviewedSnapshot == nil ? excludedIndices : [], partialExclusions: reviewedSnapshot == nil ? trialExclusion?.partialExclusions ?? [:] : [:], sessionID: sessionID)
             } else {
                 snrTask?.cancel()
                 snrTask = nil
@@ -3038,7 +3053,12 @@ extension WaveformView {
                 segments: base.segments,
                 into: &exclusionSummary
             )
-            exclusionSummary.skippedLabeledBadSegments = isAveraged ? labeledBadIndices.count : 0
+            exclusionSummary.matrixRejectionLog = reviewedSnapshot?.rejectionLog
+            if isAveraged, reviewedSnapshot != nil {
+                exclusionSummary.skippedLabeledBadSegments = base.segments.count - averageSource.segments.count
+            } else {
+                exclusionSummary.skippedLabeledBadSegments = isAveraged ? labeledBadIndices.count : 0
+            }
             exclusionSummary.outputSegments = display.segments.count
             epoching.psaExclusionSummary = exclusionSummary
             epoching.statusMessage = appendPSAEpochDiagnostics(

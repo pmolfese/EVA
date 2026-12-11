@@ -230,6 +230,35 @@ struct EpochBadChannelDetectorTests {
 
 struct PSABuildJobEpochRejectionTests {
 
+    @Test @MainActor
+    func testSwitchingReviewLayoutPreservesSelectionAndGoodnessSorts() {
+        let model = makeInterpolationLimitReview()
+        #expect(model.layout == .compact)
+        model.channelOrder = .goodness
+        model.epochOrder = .goodness
+        let cell = PSADecisionCellID(channelIndex: 4, epochIndex: 0)
+        model.selectCell(cell)
+        let channels = model.orderedChannels
+        let epochs = model.orderedEpochs
+        for layout in [PSAReviewLayout.rejectedQueue, .compact] {
+            model.layout = layout
+            #expect(model.selectedCell == cell)
+            #expect(model.inspectedEpoch == 0)
+            #expect(model.channelOrder == .goodness)
+            #expect(model.epochOrder == .goodness)
+            #expect(model.orderedChannels == channels)
+            #expect(model.orderedEpochs == epochs)
+            #expect(model.queueEpochs(matching: .rejected) == epochs.filter { model.resolvedEpochDecision($0) == .reject })
+        }
+        model.setEpochDecision(.keep, epoch: 0)
+        #expect(!model.queueEpochs(matching: .rejected).contains(0))
+        #expect(model.queueEpochs(matching: .all) == epochs)
+        #expect(model.queueEpochs(matching: .watch).contains(0))
+        model.setEpochDecision(.keep, epoch: 1)
+        #expect(model.queueEpochs(matching: .good).contains(1))
+        #expect(model.selectedCell == cell)
+    }
+
     @MainActor
     private func makeInterpolationLimitReview() -> PSADecisionMatrixModel {
         let channelCount = 12
@@ -384,6 +413,39 @@ struct PSABuildJobEpochRejectionTests {
         model.interpolationChannelLimit = 5
         restored.restoreManualDecisions(from: model)
         #expect(restored.interpolationChannelLimit == 5)
+    }
+
+    @Test @MainActor func segmentHealthExplainsTheCurrentMatrixDecision() {
+        let model = makeInterpolationLimitReview()
+        #expect(model.epochGoodness(0) == 80)
+        #expect(model.rejectionExplanation(for: 0)?.contains("limit is 2") == true)
+        model.interpolationChannelLimit = 3
+        #expect(model.rejectionExplanation(for: 0) == nil)
+        #expect(model.rejectionExplanation(for: 1)?.localizedCaseInsensitiveContains("blink") == true)
+        model.epochRejectionHealthThreshold = 90
+        #expect(model.rejectionExplanation(for: 0) == "Epoch health 80% is below the 90% cutoff")
+        model.setEpochDecision(.reject, epoch: 0)
+        #expect(model.rejectionExplanation(for: 0) == "Manual rejection")
+        model.setEpochDecision(.keep, epoch: 0)
+        #expect(model.rejectionExplanation(for: 0) == nil)
+    }
+
+    @Test @MainActor func averagesLogCapturesEachRejectedTrialAndAllItsReasons() throws {
+        let model = makeInterpolationLimitReview()
+        model.epochRejectionHealthThreshold = 90
+        model.setEpochDecision(.keep, epoch: 1)
+        let snapshot = model.snapshot()
+        let kept = try #require(snapshot.materializedResult())
+        #expect(snapshot.rejectionLog.trials.count == model.preparation.segments.count - kept.segments.count)
+        #expect(snapshot.rejectionLog.reasonCounts == ["Segment Health": 1, "Too many bad channels": 1])
+        let line = try #require(snapshot.rejectionLog.trials.first)
+        #expect(line.contains("Trial 1 · stim"))
+        #expect(line.contains("limit is 2"))
+        #expect(line.contains("90% cutoff"))
+
+        model.setEpochDecision(.keep, epoch: 0)
+        #expect(model.snapshot().rejectionLog.trials.isEmpty)
+        #expect(snapshot.rejectionLog.trials == [line])
     }
 
     @Test @MainActor func countLimitDoesNotBypassGeometrySafety() {

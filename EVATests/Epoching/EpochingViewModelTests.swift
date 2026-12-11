@@ -37,6 +37,23 @@ struct EpochingViewModelTests {
     }
 
     @MainActor
+    @Test func matrixAutoOpenDefaultsOnAndRemembersOptOut() throws {
+        let key = "autoOpenDecisionMatrixAfterSegmentation"
+        let storage = UserDefaults.standard
+        let domain = try #require(Bundle.main.bundleIdentifier)
+        let saved = storage.persistentDomain(forName: domain)?[key]
+        defer {
+            if let saved { storage.set(saved, forKey: key) }
+            else { storage.removeObject(forKey: key) }
+        }
+        storage.removeObject(forKey: key)
+        let preferences = ProcessingDefaults()
+        #expect(preferences.autoOpenDecisionMatrixAfterSegmentation)
+        preferences.autoOpenDecisionMatrixAfterSegmentation = false
+        #expect(!ProcessingDefaults().autoOpenDecisionMatrixAfterSegmentation)
+    }
+
+    @MainActor
     @Test func psaReviewRoutingPreservesDirectAverageAndOptionalReviewSheet() {
         let vm = EpochingViewModel(store: RecordingStore())
         for usesMatrix in [false, true] {

@@ -557,6 +557,12 @@ nonisolated struct PSAExclusionSummary: Sendable, Equatable {
     var candidateEvents = 0
     var acceptedEpochs = 0
     var outputSegments = 0
+    /// Frozen alongside the decisions used to produce the displayed average.
+    struct MatrixRejectionLog: Equatable, Sendable {
+        var reasonCounts: [String: Int] = [:]
+        var trials: [String] = []
+    }
+    var matrixRejectionLog: MatrixRejectionLog?
     var skippedLabeledBadSegments = 0
     var skippedArtifacts = 0
     var skippedArtifactBreakdown: [String: Int] = [:]
@@ -651,7 +657,7 @@ nonisolated struct PSABuildResult {
     /// Channel index → number of epochs that flagged it bad, when per-epoch
     /// bad-channel interpolation was enabled. Empty when the feature was off.
     var epochBadChannelCounts: [Int: Int] = [:]
-    /// Number of planned epoch/category jobs evaluated, including jobs later rejected.
+    /// Number of source trials evaluated, including jobs later rejected.
     var totalEpochsEvaluated: Int = 0
     /// Epochs dropped entirely for exceeding the bad-channel-fraction limit.
     /// NOTE: these three fields describe the RAW (pre-average) build only —
@@ -677,13 +683,27 @@ nonisolated struct PSABuildResult {
     var suggestedRejectedEpochReasons: [Int: [String]] = [:]
     var exclusionSummary = PSAExclusionSummary()
 
+    private func includedTrials(excludedIndices: Set<Int>, partialExclusions: [Int: Set<String>]) -> [EpochSegment] {
+        guard !excludedIndices.isEmpty || !partialExclusions.isEmpty else { return segments }
+        return segments.enumerated().compactMap { index, segment in
+            guard !excludedIndices.contains(index) else { return nil }
+            guard let excluded = partialExclusions[index] else { return segment }
+            let categories = segment.averageCategories.filter { !excluded.contains($0) }
+            guard let first = categories.first else { return nil }
+            var kept = segment
+            kept.category = first
+            kept.additionalCategories = Array(categories.dropFirst())
+            return kept
+        }
+    }
+
     /// Average each category’s epochs synchronously; callers choose the execution context.
     ///
     /// - Parameter excludedIndices: Indices into `segments` (matching
     ///   `SegmentHealthAnalyzer.segmentID(index:segment:)`'s indexing) to drop
     ///   before averaging — e.g. segments the user manually labeled "Bad" in
     ///   Segment Health, when "Skip if labeled Bad" is on.
-    func average(colorIndices: [String: Int], excludedIndices: Set<Int> = []) -> PSABuildResult? {
+    func average(colorIndices: [String: Int], excludedIndices: Set<Int> = [], partialExclusions: [Int: Set<String>] = [:]) -> PSABuildResult? {
         guard signal.samplingRate > 0, !segments.isEmpty,
               let firstSegment = segments.first else { return nil }
         let epochLength = firstSegment.endSample - firstSegment.startSample + 1
@@ -691,10 +711,13 @@ nonisolated struct PSABuildResult {
 
         // Exclusions refer to original segment positions. Filter before grouping so a
         // category average and its contributing-trial count use the same survivors.
-        let includedSegments = excludedIndices.isEmpty
-            ? segments
-            : segments.enumerated().filter { !excludedIndices.contains($0.offset) }.map(\.element)
-        let groupedSegments = Dictionary(grouping: includedSegments, by: \.category)
+        let includedSegments = includedTrials(excludedIndices: excludedIndices, partialExclusions: partialExclusions)
+        let minChannelLength = signal.data.map(\.count).min() ?? 0
+        let validSegments = includedSegments.filter {
+            $0.startSample >= 0 && $0.endSample < minChannelLength
+                && $0.endSample - $0.startSample + 1 == epochLength
+        }
+        let groupedSegments = Dictionary(grouping: validSegments.categoryContributions, by: \.category)
         let orderedCategories = groupedSegments.keys.sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
@@ -705,15 +728,8 @@ nonisolated struct PSABuildResult {
         var outputStartSample = 0
 
         for category in orderedCategories {
-            guard let segs = groupedSegments[category]?.sorted(by: { $0.startSample < $1.startSample }),
-                  let representative = segs.first else { continue }
-            let minChannelLength = signal.data.map(\.count).min() ?? 0
-            let validSegs = segs.filter {
-                $0.endSample - $0.startSample + 1 == epochLength
-                    && $0.startSample >= 0
-                    && $0.endSample < minChannelLength
-            }
-            guard !validSegs.isEmpty else { continue }
+            guard let validSegs = groupedSegments[category]?.sorted(by: { $0.startSample < $1.startSample }),
+                  let representative = validSegs.first else { continue }
 
             for channelIndex in signal.data.indices {
                 var accumulator = [Double](repeating: 0, count: epochLength)
@@ -762,7 +778,7 @@ nonisolated struct PSABuildResult {
             channelNames: signal.channelNames
         )
         let categoryCount = orderedCategories.count
-        let totalEpochs = averagedSegments.reduce(0) { $0 + $1.contributingEpochCount }
+        let totalEpochs = validSegments.reduce(0) { $0 + $1.contributingEpochCount }
         let msg = "\(categoryCount) categor\(categoryCount == 1 ? "y" : "ies"), \(totalEpochs) epochs averaged"
         return PSABuildResult(signal: averaged, segments: averagedSegments, message: msg)
     }
@@ -775,16 +791,14 @@ nonisolated struct PSABuildResult {
     ///
     /// - Parameter excludedIndices: same meaning as `average()` — segment indices
     ///   to drop (e.g. manually labeled "Bad") so the SNR matches the average.
-    func categorySNR(excludedIndices: Set<Int> = []) -> [String: SNRMetrics] {
+    func categorySNR(excludedIndices: Set<Int> = [], partialExclusions: [Int: Set<String>] = [:]) -> [String: SNRMetrics] {
         guard signal.samplingRate > 0, !segments.isEmpty,
               let firstSegment = segments.first else { return [:] }
         let epochLength = firstSegment.endSample - firstSegment.startSample + 1
         guard epochLength > 0 else { return [:] }
 
-        let includedSegments = excludedIndices.isEmpty
-            ? segments
-            : segments.enumerated().filter { !excludedIndices.contains($0.offset) }.map(\.element)
-        let groupedSegments = Dictionary(grouping: includedSegments, by: \.category)
+        let includedSegments = includedTrials(excludedIndices: excludedIndices, partialExclusions: partialExclusions)
+        let groupedSegments = Dictionary(grouping: includedSegments.categoryContributions, by: \.category)
         let minChannelLength = signal.data.map(\.count).min() ?? 0
         let categories = Array(groupedSegments.keys)
 
@@ -908,13 +922,14 @@ nonisolated struct PSABuildJob: Sendable {
     /// which clamps it before it gets here.
     let artifactRejectionWindow: ClosedRange<Double>?
 
-    /// One accepted (event, category) pairing, cheap to compute — everything
+    /// One accepted source event, cheap to compute — everything
     /// EXCEPT the per-channel sample extraction and (optional) per-epoch
     /// bad-channel interpolation, which is the expensive, fully-independent
     /// part done in parallel below.
     private struct AcceptedEpochJob: Sendable {
         let startSample: Int
         let category: String
+        let additionalCategories: [String]
         let sourceEventID: String
         let sourceCode: String
         let anchorTimeSeconds: Double
@@ -929,9 +944,7 @@ nonisolated struct PSABuildJob: Sendable {
     /// a background thread/task; hop to the main actor inside the closure if
     /// updating UI state directly.
     func buildEpochs(progress: (@Sendable (Int, Int) -> Void)? = nil) async -> PSABuildResult? {
-        // PASS 1 (sequential, cheap): decide which (event, category) pairs are
-        // accepted and their final order — identical logic/skip-counting to
-        // before, just without touching channel data yet.
+        // Resolve category memberships and schedule each accepted event once.
         var jobs: [AcceptedEpochJob] = []
         var skippedOutOfBounds = 0
         var skippedArtifacts = 0
@@ -944,7 +957,7 @@ nonisolated struct PSABuildJob: Sendable {
         var perCategory: [String: PSAExclusionSummary.CategoryTally] = [:]
         /// Attribute one rejected event to every category it would have contributed to.
         /// This helper updates per-category reasons; global rejection counters are maintained separately.
-        func debit(_ categories: [String], _ reason: String) {
+        func debit(_ categories: Set<String>, _ reason: String) {
             for category in categories {
                 perCategory[category, default: .init()].reasons[reason, default: 0] += 1
             }
@@ -966,12 +979,13 @@ nonisolated struct PSABuildJob: Sendable {
             }
 
         for event in events {
-            var categories = categoriesBySegmentValue[event.code] ?? categoriesBySegmentValue[event.label ?? ""] ?? []
+            let configured = categoriesBySegmentValue[event.code] ?? categoriesBySegmentValue[event.label ?? ""] ?? []
+            var categories = Set(configured)
             if let rules = regexRulesByCode[event.code] {
                 for entry in rules {
                     let matchText = entry.rule.matchField == .label ? event.label : event.eventDescription
                     guard let matchText, let match = matchText.firstMatch(of: entry.regex) else { continue }
-                    categories.append(entry.rule.resolvedCategoryName(for: match))
+                    categories.insert(entry.rule.resolvedCategoryName(for: match))
                 }
             }
             // An event mapping to no category is not a candidate for anything,
@@ -1057,25 +1071,22 @@ nonisolated struct PSABuildJob: Sendable {
                 continue
             }
 
-            // One event can feed multiple categories (its own + any pooled
-            // group it belongs to) — one job per category, duplicating the epoch.
-            for category in categories {
-                jobs.append(AcceptedEpochJob(
-                    startSample: startSample,
-                    category: category,
-                    sourceEventID: event.id,
-                    sourceCode: event.code,
-                    anchorTimeSeconds: anchorTimeSeconds,
-                    segmentValue: segmentValue,
-                    timingMarkerValue: timingMarkerValue,
-                    suggestedRejectionReasons: suggestedRejectionReasons
-                ))
-            }
+            // The first configured name is the individual category. Subsequent names are groups.
+            let displayCategory = configured.dropFirst().sorted().first ?? configured.first ?? categories.sorted()[0]
+            jobs.append(AcceptedEpochJob(
+                startSample: startSample,
+                category: displayCategory,
+                additionalCategories: categories.subtracting([displayCategory]).sorted(),
+                sourceEventID: event.id,
+                sourceCode: event.code,
+                anchorTimeSeconds: anchorTimeSeconds,
+                segmentValue: segmentValue,
+                timingMarkerValue: timingMarkerValue,
+                suggestedRejectionReasons: suggestedRejectionReasons
+            ))
         }
 
         guard !jobs.isEmpty else { return nil }
-        // Freeze the planned order before parallel sample extraction. One physical event
-        // may intentionally appear in several category jobs.
         let acceptedJobs = jobs
 
         // PASS 2 (parallel): each job independently extracts its own channel
@@ -1203,11 +1214,12 @@ nonisolated struct PSABuildJob: Sendable {
             // for having too many bad channels; jobs carry their category, so
             // that rejection is attributed here rather than under the lock.
             guard let slice = slices[jobIndex] else {
-                perCategory[job.category, default: .init()]
-                    .reasons["Too many bad channels", default: 0] += 1
+                debit(Set([job.category] + job.additionalCategories), "Too many bad channels")
                 continue
             }
-            perCategory[job.category, default: .init()].accepted += 1
+            for category in [job.category] + job.additionalCategories {
+                perCategory[category, default: .init()].accepted += 1
+            }
             // User-visible segment numbers are one-based after rejected slices are removed.
             // Dictionary keys for suggested epoch rejection remain zero-based array positions.
             let acceptedSegmentNumber = segments.count + 1
@@ -1252,7 +1264,8 @@ nonisolated struct PSABuildJob: Sendable {
                 sourceCode: job.sourceCode,
                 sourceTimeSeconds: job.anchorTimeSeconds,
                 colorIndex: colorIndices[job.category] ?? 0,
-                contributingEpochCount: 1
+                contributingEpochCount: 1,
+                additionalCategories: job.additionalCategories
             ))
             outputStartSample += epochLength
         }

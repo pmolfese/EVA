@@ -13,13 +13,18 @@ extension WaveformView {
         recordingStore.selection.matrixReviewRequest = .init(segmentID: segmentID, channelIndex: channel)
     }
 
-    func waveformDecisionControls(for result: SegmentHealthResult) -> ((Int?) -> AnyView)? {
+    func decisionMatrix(for result: SegmentHealthResult) -> PSADecisionMatrixModel? {
         guard !epoching.isAveraged, let model = epoching.decisionMatrix,
               model.preparation.segments.indices.contains(result.segmentIndex),
               SegmentHealthAnalyzer.segmentID(
                   index: result.segmentIndex,
                   segment: model.preparation.segments[result.segmentIndex]
               ) == result.segmentID else { return nil }
+        return model
+    }
+
+    func waveformDecisionControls(for result: SegmentHealthResult) -> ((Int?) -> AnyView)? {
+        guard let model = decisionMatrix(for: result) else { return nil }
         return { channel in
             AnyView(PSAWaveformDecisionControls(model: model, epochIndex: result.segmentIndex, channelIndex: channel))
         }

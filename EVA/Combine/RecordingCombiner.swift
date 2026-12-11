@@ -100,7 +100,7 @@ nonisolated enum RecordingCombiner {
     /// Builds a sanity-table row (categories, trial counts, per-file SNR).
     static func summarize(_ input: CombineInput) -> RecordingSummary {
         let signal = input.signal
-        let byCategory = Dictionary(grouping: input.segments, by: \.category)
+        let byCategory = Dictionary(grouping: input.segments.categoryContributions, by: \.category)
         let baseline = input.segments.map(\.stimulusOffsetSamples).min() ?? 0
 
         // Rejection detail comes only from eva.xml (an `average` step). A plain
@@ -376,7 +376,9 @@ nonisolated enum RecordingCombiner {
                     sourceCode: seg.sourceCode,
                     sourceTimeSeconds: Double(seg.startSample + sampleOffset + seg.stimulusOffsetSamples) / input.signal.samplingRate,
                     colorIndex: seg.colorIndex,
-                    contributingEpochCount: seg.contributingEpochCount
+                    contributingEpochCount: seg.contributingEpochCount,
+                    subject: seg.subject,
+                    additionalCategories: seg.additionalCategories
                 ))
             }
             sampleOffset += len
@@ -424,7 +426,11 @@ nonisolated enum RecordingCombiner {
 
         for input in inputs {
             let map = categoryMap[input.url] ?? [:]
-            let grouped = Dictionary(grouping: input.segments, by: { map[$0.category] ?? $0.category })
+            var grouped: [String: [EpochSegment]] = [:]
+            for segment in input.segments {
+                let names = Set(segment.averageCategories.map { map[$0] ?? $0 })
+                for name in names { grouped[name, default: []].append(segment) }
+            }
             for (canonical, segs) in grouped {
                 guard let avg = try fileCategoryAverage(
                     input: input,

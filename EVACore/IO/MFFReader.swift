@@ -1589,6 +1589,7 @@ nonisolated final class MFFReader {
         /// Contributing subject/group id from the `subj` key, when present (grand
         /// averages carry one seg per subject/group under each category).
         let subject: String?
+        let membership: EpochCategoryMembership?
     }
 
     /// Reads `epochs.xml` + `categories.xml`. When the package is segmented or
@@ -1607,7 +1608,7 @@ nonisolated final class MFFReader {
         // spans the whole recording (e.g. a single un-averaged "Category 1") is
         // treated as continuous so we don't draw a spurious epoch boundary.
         guard categorySegments.count >= 2
-            || categorySegments.contains(where: { $0.contributingEpochCount > 1 }) else {
+            || categorySegments.contains(where: { $0.contributingEpochCount > 1 || $0.membership != nil }) else {
             return nil
         }
 
@@ -1650,11 +1651,12 @@ nonisolated final class MFFReader {
                     endSample: endSample,
                     stimulusOffsetSamples: stimulusOffset,
                     category: segment.category,
-                    sourceCode: segment.category,
-                    sourceTimeSeconds: Double(startSample + stimulusOffset) / samplingRate,
+                    sourceCode: segment.membership?.sourceCode ?? segment.category,
+                    sourceTimeSeconds: segment.membership?.sourceTimeSeconds ?? Double(startSample + stimulusOffset) / samplingRate,
                     colorIndex: colorIndices[segment.category] ?? 0,
                     contributingEpochCount: segment.contributingEpochCount,
-                    subject: segment.subject
+                    subject: segment.subject,
+                    additionalCategories: segment.membership?.additionalCategories ?? []
                 )
             )
         }
@@ -1663,7 +1665,7 @@ nonisolated final class MFFReader {
         segments.sort { $0.startSample < $1.startSample }
 
         let events = segments.enumerated().map { index, segment in
-            let stimulusTime = segment.sourceTimeSeconds
+            let stimulusTime = Double(segment.startSample + segment.stimulusOffsetSamples) / samplingRate
             return MFFEvent(
                 id: "epoch-\(index)-\(segment.category)",
                 code: segment.category,
@@ -1880,7 +1882,10 @@ nonisolated final class MFFReader {
                         eventTimeMicroseconds: eventTime,
                         contributingEpochCount: segmentContributingCount(in: seg),
                         isAverage: segName?.caseInsensitiveCompare("Average") == .orderedSame,
-                        subject: segmentKeyData(in: seg, keyCode: "subj")
+                        subject: segmentKeyData(in: seg, keyCode: "subj"),
+                        membership: segmentKeyData(in: seg, keyCode: "EVA.categoryMembership").flatMap {
+                            try? JSONDecoder().decode(EpochCategoryMembership.self, from: Data($0.utf8))
+                        }
                     )
                 )
             }

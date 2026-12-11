@@ -130,6 +130,7 @@
 				Fixtures/example_1.mfz,
 				Fixtures/example_2.json,
 				"Fixtures/LICENSE-mffpy.txt",
+				Fixtures/SimulationTruthFixture.swift,
 			);
 			target = 77BE28C72FED64E30080DAF5 /* EVATests */;
 		};

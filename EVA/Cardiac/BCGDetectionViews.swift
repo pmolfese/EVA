@@ -1907,7 +1907,8 @@ extension WaveformView {
                         sourceTimeSeconds: segment.sourceTimeSeconds,
                         colorIndex: segment.colorIndex,
                         contributingEpochCount: segment.contributingEpochCount,
-                        subject: segment.subject
+                        subject: segment.subject,
+                        additionalCategories: segment.additionalCategories
                     )
                 }
                 bcg.correctedSignal = signal.reconstructingTimeline(

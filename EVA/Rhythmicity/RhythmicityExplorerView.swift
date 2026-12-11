@@ -74,7 +74,7 @@ struct RhythmicityExplorerView: View {
     private var preferredMinimumHeight: CGFloat { hasDisplayedResult ? 850 : 720 }
 
     private var selectedRange: ClosedRange<Int>? { viewModel.store.selection.selectedSampleRange }
-    private var eventConditions: [String] { Array(Set(epochSegments.map(\.category))).sorted() }
+    private var eventConditions: [String] { Array(Set(epochSegments.flatMap(\.averageCategories))).sorted() }
     private var wtplBandResolution: TimeFrequencyBandResolution {
         TimeFrequencyBandResolution.resolve(
             source: viewModel.wtplBandSource,
@@ -774,7 +774,7 @@ struct RhythmicityExplorerView: View {
             viewModel.runEventRelated(
                 packageName: packageName,
                 signal: eventSignal,
-                segments: epochSegments,
+                segments: epochSegments.categoryContributions,
                 channelSets: channelSets
             )
         } else if viewModel.mode == .bursts {
@@ -806,7 +806,7 @@ struct RhythmicityExplorerView: View {
             channelSets: channelSets,
             artifactSources: artifactSources
         )
-        viewModel.synchronizeEventContext(signal: eventSignal, segments: epochSegments)
+        viewModel.synchronizeEventContext(signal: eventSignal, segments: epochSegments.categoryContributions)
     }
 
     private func exportPackage() {

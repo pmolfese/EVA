@@ -289,7 +289,7 @@ extension WaveformView {
               !segments.isEmpty else { return false }
         let categories = Set(segments.map(\.category))
         var counts = [String: Int]()
-        for segment in segmentedEpochSegments where categories.contains(segment.category) {
+        for segment in segmentedEpochSegments.categoryContributions where categories.contains(segment.category) {
             guard segment.endSample > segment.startSample else { continue }
             counts[segment.category, default: 0] += 1
             if counts[segment.category, default: 0] > 1 { return true }
@@ -306,7 +306,7 @@ extension WaveformView {
         let validIndices = indices.filter { rawSignal.data.indices.contains($0) }
         guard !validIndices.isEmpty else { return [:] }
 
-        let rawSegmentsByCategory = Dictionary(grouping: segmentedEpochSegments, by: \.category)
+        let rawSegmentsByCategory = Dictionary(grouping: segmentedEpochSegments.categoryContributions, by: \.category)
         var bands = [String: ChannelInspectorStandardErrorBand]()
 
         for segment in segments {

@@ -694,6 +694,9 @@ struct ButterflyConditionPlot: View {
     /// Called when the user clicks the trace nearest the cursor.
     var onTapChannel: ((Int) -> Void)? = nil
 
+    var channelColors: [Color]? = nil
+    var selectedChannel: Int? = nil
+
     @State private var hoveredTrace: ButterflyTraceHit?
 
     /// Wrap the butterfly canvas with nearest-trace hover/tap detection and a value badge.
@@ -801,29 +804,28 @@ struct ButterflyConditionPlot: View {
                 context.stroke(cursor, with: .color(.yellow), lineWidth: 1.5)
             }
 
-            for channelIndex in data.indices where !hiddenChannels.contains(channelIndex) {
+            var drawOrder = Array(data.indices)
+            if let selectedChannel, data.indices.contains(selectedChannel) {
+                drawOrder.remove(at: selectedChannel)
+                drawOrder.append(selectedChannel)
+            }
+            for channelIndex in drawOrder where !hiddenChannels.contains(channelIndex) {
                 let channel = data[channelIndex]
                 guard segment.endSample < channel.count else { continue }
 
                 var path = Path()
-                path.move(
-                    to: CGPoint(
-                        x: 0,
-                        y: midY - CGFloat(channel[segment.startSample]) * pointsPerMicrovolt
-                    )
-                )
-
-                for localSample in stride(from: sampleStep, through: epochLength - 1, by: sampleStep) {
-                    let sample = segment.startSample + localSample
-                    path.addLine(
-                        to: CGPoint(
-                            x: CGFloat(localSample) * xScale,
-                            y: midY - CGFloat(channel[sample]) * pointsPerMicrovolt
-                        )
-                    )
+                var startsNewLine = true
+                for localSample in stride(from: 0, through: epochLength - 1, by: sampleStep) {
+                    let value = channel[segment.startSample + localSample]
+                    guard value.isFinite else { startsNewLine = true; continue }
+                    let point = CGPoint(x: CGFloat(localSample) * xScale, y: midY - CGFloat(value) * pointsPerMicrovolt)
+                    if startsNewLine { path.move(to: point) } else { path.addLine(to: point) }
+                    startsNewLine = false
                 }
-
-                context.stroke(path, with: .color(color.opacity(0.22)), lineWidth: 0.7)
+                let traceColor = channelColors?[channelIndex] ?? color
+                let selected = channelIndex == selectedChannel
+                let opacity = selected ? 1.0 : (channelColors == nil || selectedChannel != nil ? 0.22 : 0.58)
+                context.stroke(path, with: .color(traceColor.opacity(opacity)), lineWidth: selected ? 2 : 0.7)
             }
         }
     }
@@ -881,6 +883,7 @@ private func nearestButterflyTrace(
             let channel = data[channelIndex]
             guard sample < channel.count else { continue }
             let value = channel[sample]
+            guard value.isFinite else { continue }
             let y: CGFloat = midY - CGFloat(value) * pointsPerMicrovolt
             let distance: CGFloat = abs(y - location.y)
             if best == nil || distance < best!.distance {

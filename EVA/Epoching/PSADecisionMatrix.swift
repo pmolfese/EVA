@@ -74,6 +74,7 @@ nonisolated struct PSAMatrixHealthHoverLayout: Equatable {
 
 nonisolated struct PSACategoryEpochSummary: Identifiable, Sendable {
     var category: String
+    var sourceCodes: [String]
     var kept: Int
     var total: Int
     var id: String { category }
@@ -90,6 +91,7 @@ nonisolated struct PSAArtifactEventDetail: Identifiable, Sendable {
     var label: String
     var code: String
     var relativeTimeSeconds: Double
+    var durationSeconds: Double = 0
     var hasCorrection: Bool
     var isCorrected: Bool
     var method: String?
@@ -724,6 +726,24 @@ final class PSADecisionMatrixModel {
     /// Recording-wide repairs are already present in source samples. Show them
     /// in blue without scheduling a second interpolation during averaging.
     var recordingInterpolatedChannels = Set<Int>() { didSet { invalidateDecisionCache() } }
+    var layout: PSAReviewLayout = .compact
+
+    var inspectedEpoch: Int? {
+        selectedCell?.epochIndex ?? (selectedEpochs.count == 1 ? selectedEpochs.first : nil)
+    }
+
+    var queueFilter: PSATrialQueueFilter = .rejected
+
+    func queueStatus(for epoch: Int) -> PSATrialQueueFilter {
+        if resolvedEpochDecision(epoch) == .reject { return .rejected }
+        if epochGoodness(epoch) < 75 || badChannelCount(epoch: epoch) > 0 { return .watch }
+        return .good
+    }
+
+    func queueEpochs(matching filter: PSATrialQueueFilter) -> [Int] {
+        filter == .all ? orderedEpochs : orderedEpochs.filter { queueStatus(for: $0) == filter }
+    }
+
     var channelOrder: PSAChannelMatrixOrder = .number
     var epochOrder: PSAEpochMatrixOrder = .acquisition
     var interpolationHealthThreshold = 55.0 { didSet { invalidateDecisionCache() } }
@@ -775,10 +795,16 @@ final class PSADecisionMatrixModel {
         cachedBadChannelCounts.removeAll(keepingCapacity: true)
     }
 
+    let detailColumnWidth: CGFloat
+
     /// Seeds thresholds and overrides from prepared evidence. Converts the allowed bad-channel
     /// fraction/count into a channel limit and a corresponding epoch-health cutoff.
     init(preparation: PSADecisionMatrixPreparation) {
         self.preparation = preparation
+        let font = NSFont.systemFont(ofSize: 8)
+        let categories = Set(preparation.segments.map(\.category))
+        let labelWidth = categories.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        detailColumnWidth = min(160, max(28, ceil(labelWidth) + 6))
         amplitudeRange = preparation.amplitudeBounds
         suggestedRejectedEpochReasons = preparation.suggestedRejectedEpochReasons
         let threshold = preparation.thresholds
@@ -946,6 +972,7 @@ final class PSADecisionMatrixModel {
             let segment = preparation.segments[epoch]
             var lines = [
                 "Epoch \(epoch + 1) · \(segment.category)",
+                "Event flag: \(segment.sourceCode)",
                 "Segment Health: \(epochGoodness(epoch))%",
                 resolvedEpochDecision(epoch) == .reject ? "Excluded from average" : "Kept for average"
             ]
@@ -1089,6 +1116,21 @@ final class PSADecisionMatrixModel {
         return Array(Set(reasons)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    /// The live decision and its evidence as displayed alongside the independent health score.
+    func rejectionExplanation(for epoch: Int) -> String? {
+        guard preparation.segments.indices.contains(epoch), resolvedEpochDecision(epoch) == .reject else { return nil }
+        return rejectionReasons(for: epoch).map { reason in
+            switch reason {
+            case "Segment Health":
+                return "Epoch health \(epochGoodness(epoch))% is below the \(epochRejectionHealthThreshold.formatted(.number.precision(.fractionLength(0...2))))% cutoff"
+            case "Too many bad channels", "Interpolation infeasible":
+                return interpolationFeasibilityReason(epoch: epoch) ?? reason
+            default:
+                return reason
+            }
+        }.joined(separator: " · ")
+    }
+
     /// Splits combined fixed reasons and removes the obsolete precomputed channel-count reason.
     /// The current channel limit is evaluated from current decisions instead.
     private func fixedRejectionReasons(for epoch: Int) -> [String] {
@@ -1161,6 +1203,7 @@ final class PSADecisionMatrixModel {
             let epochs = grouped[category] ?? []
             return PSACategoryEpochSummary(
                 category: category,
+                sourceCodes: Set(epochs.map { preparation.segments[$0].sourceCode }).sorted(),
                 kept: epochs.filter { resolvedEpochDecision($0) == .keep }.count,
                 total: epochs.count
             )
@@ -1240,6 +1283,17 @@ final class PSADecisionMatrixModel {
         selectedEpochs.removeAll()
     }
 
+    private func rejectionLog() -> PSAExclusionSummary.MatrixRejectionLog {
+        var log = PSAExclusionSummary.MatrixRejectionLog()
+        for (index, segment) in preparation.segments.enumerated() {
+            guard let explanation = rejectionExplanation(for: index) else { continue }
+            for reason in rejectionReasons(for: index) { log.reasonCounts[reason, default: 0] += 1 }
+            let flag = segment.sourceCode == segment.category ? "" : " (\(segment.sourceCode))"
+            log.trials.append("Trial \(index + 1) · \(segment.category)\(flag) — \(explanation)")
+        }
+        return log
+    }
+
     /// Copies decision inputs into a Sendable value for work outside MainActor.
     /// The worker uses this snapshot instead of reading changing UI state during processing.
     func snapshot() -> PSADecisionMatrixSnapshot {
@@ -1254,6 +1308,7 @@ final class PSADecisionMatrixModel {
             trustedEpochHealth: trustedEpochHealth,
             cellOverrides: cellOverrides,
             epochOverrides: epochOverrides,
+            rejectionLog: rejectionLog(),
             alreadyInterpolatedChannels: recordingInterpolatedChannels
         )
     }
@@ -1264,6 +1319,8 @@ final class PSADecisionMatrixModel {
     /// Old array positions cannot identify epochs after filtering/reordering. Invalid channel
     /// indices are skipped; custom amplitude settings and display sorts are also retained.
     func restoreManualDecisions(from previous: PSADecisionMatrixModel) {
+        queueFilter = previous.queueFilter
+        layout = previous.layout
         channelOrder = previous.channelOrder
         epochOrder = previous.epochOrder
         interpolationHealthThreshold = previous.interpolationHealthThreshold
@@ -1298,6 +1355,7 @@ nonisolated struct PSADecisionMatrixSnapshot: Sendable {
     var trustedEpochHealth: Set<Int>
     var cellOverrides: [PSADecisionCellID: PSACellDecision]
     var epochOverrides: [Int: PSAEpochDecision]
+    var rejectionLog: PSAExclusionSummary.MatrixRejectionLog
     var alreadyInterpolatedChannels = Set<Int>()
 
     /// Snapshot equivalent of the UI’s 60/25/15 score, independent of actor-bound model state.
@@ -1347,7 +1405,7 @@ nonisolated struct PSADecisionMatrixSnapshot: Sendable {
     /// Builds a new signal containing kept epochs, interpolating selected cells before compaction.
     /// Reindexes sample bounds and stimulus events in the shorter signal; returns nil if empty.
     /// Reference/baseline changes used for review evidence are not applied here.
-    func materializedResult() -> PSABuildResult? {
+    func materializedResult(partialExclusions: [Int: Set<String>] = [:]) -> PSABuildResult? {
         let sourceSignal = preparation.sourceSignal
         // Swift arrays use value semantics: changing this working copy leaves the source
         // signal intact. The weight cache reuses interpolation geometry across epochs.
@@ -1381,15 +1439,18 @@ nonisolated struct PSADecisionMatrixSnapshot: Sendable {
                 guard data[channel].indices.contains(old.startSample), data[channel].indices.contains(old.endSample) else { continue }
                 compacted[channel].append(contentsOf: data[channel][old.startSample...old.endSample])
             }
+            let categories = old.averageCategories.filter { !(partialExclusions[epoch]?.contains($0) ?? false) }
             keptSegments.append(EpochSegment(
                 startSample: outputStart,
                 endSample: outputStart + length - 1,
                 stimulusOffsetSamples: old.stimulusOffsetSamples,
-                category: old.category,
+                category: categories.first ?? old.category,
                 sourceCode: old.sourceCode,
                 sourceTimeSeconds: old.sourceTimeSeconds,
                 colorIndex: old.colorIndex,
-                contributingEpochCount: old.contributingEpochCount
+                contributingEpochCount: old.contributingEpochCount,
+                subject: old.subject,
+                additionalCategories: Array(categories.dropFirst())
             ))
             outputStart += length
         }
@@ -1456,6 +1517,18 @@ private struct PSAMatrixHealthHover: ViewModifier {
     }
 }
 
+enum PSATrialQueueFilter: String, CaseIterable {
+    case all = "All"
+    case rejected = "Rejected"
+    case watch = "Watch"
+    case good = "Good"
+}
+
+enum PSAReviewLayout: String, CaseIterable {
+    case compact = "Compact"
+    case rejectedQueue = "Trial queue"
+}
+
 private enum PSAMatrixViewMode: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case detail = "Detail"
@@ -1509,9 +1582,12 @@ struct PSADecisionMatrixView: View {
     var isFloating = true
     @State private var dragMode: PSAMatrixDragMode?
     @State private var showsScoringInfo = false
+    @State private var showsThresholds = false
+    @State private var showsLegend = false
+    @State private var showsMoreDetails = false
+    @State private var summaryFitsInToolbar = false
     @State private var showsSelectionDetails = false
     @State private var showsArtifactDetails = false
-    @State private var showsMeasurementDetails = false
     @State private var matrixScrollOffset = CGPoint.zero
     @State private var matrixViewMode: PSAMatrixViewMode = .overview
     @State private var overviewBrush: PSAOverviewBrush?
@@ -1520,7 +1596,7 @@ struct PSADecisionMatrixView: View {
     @State private var detailChannels: Set<Int>?
     @State private var detailEpochs: Set<Int>?
 
-    private let cellWidth: CGFloat = 28
+    private var cellWidth: CGFloat { model.detailColumnWidth }
     private let rowHeight: CGFloat = 24
     private let leftWidth: CGFloat = 164
     private let headerHeight: CGFloat = 76
@@ -1531,17 +1607,33 @@ struct PSADecisionMatrixView: View {
         VStack(alignment: .leading, spacing: 8) {
             stepHeader
             controls
-            categorySummary
-            rejectionSummary
-            matrixLegend
-            HSplitView {
-                matrix.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-                if showsSelectionDetails {
-                    selectionDetailsPane
+            if !summaryFitsInToolbar {
+                VStack(alignment: .leading, spacing: 2) {
+                    categorySummary
+                    rejectionSummary
                 }
             }
-            if !showsSelectionDetails {
-                selectionSummary
+            if model.layout == .compact {
+                matrix.frame(minHeight: 100)
+                if showsSelectionDetails && hasInspectionSelection {
+                    Divider()
+                    HStack(alignment: .top, spacing: 12) {
+                        selectionDetailsPane
+                        if overviewSelection == nil, let epoch = model.inspectedEpoch {
+                            PSAReviewButterfly(model: model, epoch: epoch, onNavigate: onNavigate)
+                        }
+                    }
+                    .frame(height: isFloating ? 152 : 200)
+                } else {
+                    selectionSummary
+                }
+            } else {
+                Divider()
+                PSARejectedTrialQueue(model: model) { channel, epoch in
+                    clearOverviewSelection()
+                    onNavigate(channel, epoch)
+                }
+                .frame(maxHeight: .infinity)
             }
             footer
         }
@@ -1552,8 +1644,18 @@ struct PSADecisionMatrixView: View {
             minHeight: isFloating ? 440 : 680,
             idealHeight: isFloating ? 535 : 820
         )
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width >= 1180
+        } action: { fits in
+            summaryFitsInToolbar = fits
+        }
         .disabled(isApplying)
-        .onAppear { showsSelectionDetails = hasInspectionSelection }
+        .onAppear {
+            if !hasInspectionSelection, let epoch = model.orderedEpochs.first {
+                model.selectEpochs([epoch])
+            }
+            showsSelectionDetails = hasInspectionSelection
+        }
         .onChange(of: model.selectedCell) { _, cell in
             // Also follow selections made in the epoched waveform, without rescanning evidence.
             if cell != nil, dragMode == nil, overviewDragMode == nil {
@@ -1584,9 +1686,16 @@ struct PSADecisionMatrixView: View {
             }
             Divider()
             ScrollView {
-                inspector
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 4)
+                VStack(alignment: .leading, spacing: 8) {
+                    if overviewSelection == nil, let epoch = model.inspectedEpoch {
+                        PSAReviewEpochSummary(model: model, epoch: epoch)
+
+                    } else {
+                        inspector
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 4)
             }
             // A new cell starts at its exclusion explanation, not at the
             // previous cell's scrolled-down evidence. The matrix stays put.
@@ -1648,7 +1757,24 @@ struct PSADecisionMatrixView: View {
                 }
                 .font(.caption).padding(14).frame(width: 330)
             }
-            Spacer()
+            Button("Legend…") { showsLegend.toggle() }
+                .popover(isPresented: $showsLegend) { matrixLegend }
+            Button("More details…") { showsMoreDetails.toggle() }
+                .disabled(!hasInspectionSelection)
+                .popover(isPresented: $showsMoreDetails) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(selectionDetailsTitle).font(.headline)
+                        Divider()
+                        if overviewSelection == nil, let cell = model.selectedCell {
+                            cellHealthAndMeasurements(cell)
+                            Divider()
+                        }
+                        ScrollView { inspector.frame(maxWidth: .infinity, alignment: .leading) }
+                    }
+                    .padding(16).frame(width: 550, height: 390)
+                    .controlSize(.regular)
+                }
+            if summaryFitsInToolbar { categorySummary } else { Spacer() }
             Text("\(model.keptEpochCount) kept · \(model.rejectedEpochCount) rejected")
                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }
@@ -1657,62 +1783,66 @@ struct PSADecisionMatrixView: View {
     /// Builds sort, display-mode, and decision-threshold controls. Slider Bindings adapt
     /// numeric UI values to the model’s decision settings, whose observers invalidate caches.
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Picker("Channels", selection: $model.channelOrder) {
-                    ForEach(PSAChannelMatrixOrder.allCases) { Text($0.rawValue).tag($0) }
-                }.frame(width: 190)
-                Picker("Epochs", selection: $model.epochOrder) {
-                    ForEach(PSAEpochMatrixOrder.allCases) { Text($0.rawValue).tag($0) }
-                }.frame(width: 185)
-                .help("Epoch goodness sorts by Segment Health. Rejected first groups all excluded epochs first, then sorts each group by goodness, lowest first.")
-                Spacer()
-                Picker("View", selection: $matrixViewMode) {
-                    ForEach(PSAMatrixViewMode.allCases) { Text($0.rawValue).tag($0) }
+        HStack(spacing: 8) {
+            Picker("Layout", selection: $model.layout) {
+                ForEach(PSAReviewLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.segmented).fixedSize()
+            Picker("Channels", selection: $model.channelOrder) {
+                ForEach(PSAChannelMatrixOrder.allCases) { Text($0.rawValue).tag($0) }
+            }.frame(width: 160)
+            Picker("Epochs", selection: $model.epochOrder) {
+                ForEach(PSAEpochMatrixOrder.allCases) { Text($0.rawValue).tag($0) }
+            }.frame(width: 155)
+            .help("Epoch goodness sorts by Segment Health. Rejected first groups all excluded epochs first, then sorts each group by goodness, lowest first.")
+            if summaryFitsInToolbar { rejectionSummary } else { Spacer(minLength: 0) }
+            if model.layout == .compact {
+                Button {
+                    if matrixViewMode == .overview { matrixViewMode = .detail } else { fitAllOverview() }
+                } label: {
+                    Image(systemName: matrixViewMode == .overview ? "plus.magnifyingglass" : "minus.magnifyingglass")
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 170)
-                if matrixViewMode == .detail,
-                   detailChannels != nil || detailEpochs != nil {
-                    Button("Fit All") {
-                        detailChannels = nil
-                        detailEpochs = nil
-                        matrixViewMode = .overview
-                    }
-                    .controlSize(.small)
+                .help(matrixViewMode == .overview ? "Detail matrix" : "Overview matrix")
+                .accessibilityLabel(matrixViewMode == .overview ? "Detail matrix" : "Overview matrix")
+            }
+            Button("Thresholds…") { showsThresholds.toggle() }
+                .popover(isPresented: $showsThresholds) { thresholds.padding(16).frame(width: 330) }
+        }
+        .controlSize(.small)
+        .font(.caption)
+    }
+
+    private var thresholds: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Interpolate channels below", systemImage: "point.3.connected.trianglepath.dotted")
+                HStack {
+                    Slider(value: $model.interpolationHealthThreshold, in: 0...100, step: 1)
+                    Text("\(Int(model.interpolationHealthThreshold))%").monospacedDigit().frame(width: 36)
                 }
             }
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Label("Interpolate channels below", systemImage: "point.3.connected.trianglepath.dotted")
-                    HStack {
-                        Slider(value: $model.interpolationHealthThreshold, in: 0...100, step: 1)
-                        Text("\(Int(model.interpolationHealthThreshold))%").monospacedDigit().frame(width: 36)
-                    }
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Reject epochs below", systemImage: "xmark.rectangle")
+                HStack {
+                    Slider(value: $model.epochRejectionHealthThreshold, in: 0...100, step: 1)
+                    Text("\(Int(model.epochRejectionHealthThreshold))%").monospacedDigit().frame(width: 36)
                 }
-                Divider().frame(height: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    Label("Reject epochs below", systemImage: "xmark.rectangle")
-                    HStack {
-                        Slider(value: $model.epochRejectionHealthThreshold, in: 0...100, step: 1)
-                        Text("\(Int(model.epochRejectionHealthThreshold))%").monospacedDigit().frame(width: 36)
-                    }
-                }
-                Divider().frame(height: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    Label("Max interpolated / epoch", systemImage: "number")
-                    HStack {
-                        Slider(value: Binding(
-                            get: { Double(model.interpolationChannelLimit) },
-                            set: { model.interpolationChannelLimit = Int($0.rounded()) }
-                        ), in: 0...Double(max(model.preparation.signal.numberOfChannels, 1)), step: 1)
-                        Text("\(model.interpolationChannelLimit)").monospacedDigit().frame(width: 36)
-                    }
-                }
-                .help("Maximum channels to interpolate within each epoch. Raising this does not bypass artifact rules, epoch health, electrode positions, or spatial safety checks.")
-                Divider().frame(height: 20)
-                amplitudeControls
             }
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Max interpolated / epoch", systemImage: "number")
+                HStack {
+                    Slider(value: Binding(
+                        get: { Double(model.interpolationChannelLimit) },
+                        set: { model.interpolationChannelLimit = Int($0.rounded()) }
+                    ), in: 0...Double(max(model.preparation.signal.numberOfChannels, 1)), step: 1)
+                    Text("\(model.interpolationChannelLimit)").monospacedDigit().frame(width: 36)
+                }
+            }
+            .help("Maximum channels to interpolate within each epoch. Raising this does not bypass artifact rules, epoch health, electrode positions, or spatial safety checks.")
+            Divider()
+            amplitudeControls
         }
         .font(.caption)
     }
@@ -1773,14 +1903,14 @@ struct PSADecisionMatrixView: View {
                     ForEach(model.categorySummaries) { summary in
                         HStack(spacing: 5) {
                             Text(summary.category.isEmpty ? "Uncategorized" : summary.category)
-                                .lineLimit(1)
+                                .font(.caption).lineLimit(1)
                             Text("\(summary.kept)/\(summary.total)")
                                 .font(.caption.monospacedDigit().weight(.semibold))
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(healthColor(summary.total > 0 ? 100 * summary.kept / summary.total : 0).opacity(0.16), in: Capsule())
-                        .help("\(summary.kept) of \(summary.total) epochs kept")
+                        .background(psaHealthColor(summary.total > 0 ? 100 * summary.kept / summary.total : 0).opacity(0.16), in: Capsule())
+                        .help("\(summary.kept) of \(summary.total) epochs kept · Event flags: \(summary.sourceCodes.joined(separator: ", "))")
                     }
                 }
             }
@@ -1795,6 +1925,7 @@ struct PSADecisionMatrixView: View {
                 .fixedSize()
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
+                    if model.rejectedEpochCount == 0 { Text("None").font(.caption).foregroundStyle(.secondary) }
                     ForEach(model.rejectionReasonSummaries) { summary in
                         Text("\(summary.reason) \(summary.count)")
                             .font(.caption.monospacedDigit())
@@ -1814,30 +1945,38 @@ struct PSADecisionMatrixView: View {
 
     /// Explains health colors, interpolation, exclusions, and manual override markings.
     private var matrixLegend: some View {
-        HStack(spacing: 10) {
-            Text("Legend")
-                .font(.caption.weight(.semibold))
-                .fixedSize()
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    legendSwatch("Healthy", color: .green)
-                    legendSwatch("Review", color: .yellow)
-                    legendSwatch("Poor", color: .red)
-                    legendSwatch("Interpolated", color: .blue)
-                    legendSymbol("Corrected artifact", systemName: "checkmark.circle.fill", color: .purple)
-                    legendSymbol("Uncorrected artifact", systemName: "exclamationmark.circle.fill", color: .orange)
-                    legendSymbol("Correction disabled", systemName: "slash.circle.fill", color: .gray)
-                    legendSymbol("Excluded epoch", systemName: "xmark.rectangle.fill", color: .red)
-                    legendSymbol("Manual decision", systemName: "square", color: .primary)
-                    ForEach(PSAEpochStatusIcon.allCases, id: \.rawValue) { icon in
-                        legendSymbol(icon.title, systemName: icon.rawValue, color: .secondary)
-                            .help(icon.explanation + " Symbol = artifact type or issue; purple = correction applied, orange = uncorrected, gray = correction disabled. An icon alone does not mean the epoch is rejected.")
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            if model.layout == .rejectedQueue {
+                Text("Trial voltage matrix").font(.headline)
+                Text("Each cell shows the signed source peak with the largest absolute voltage. Blue is negative, white is zero, and red is positive. Gray marks missing evidence. Crosses mark rejected trials.")
+                Divider()
             }
+            Text(model.layout == .compact ? "Matrix legend" : "Health and decisions").font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2),
+                      alignment: .leading, spacing: 9) {
+                legendSwatch("Healthy · 75–100%", color: .green)
+                legendSwatch("Review · 45–74%", color: .yellow)
+                legendSwatch("Poor · 0–44%", color: .red)
+                legendSwatch("Interpolated", color: .blue)
+                legendSymbol("Corrected artifact", systemName: "checkmark.circle.fill", color: .purple)
+                legendSymbol("Uncorrected artifact", systemName: "exclamationmark.circle.fill", color: .orange)
+                legendSymbol("Correction disabled", systemName: "slash.circle.fill", color: .gray)
+                legendSymbol("Excluded epoch", systemName: "xmark.rectangle.fill", color: .red)
+                legendSymbol("Manual decision", systemName: "square", color: .primary)
+            }
+            Divider()
+            Text("Epoch symbols").font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2),
+                      alignment: .leading, spacing: 9) {
+                ForEach(PSAEpochStatusIcon.allCases, id: \.rawValue) { icon in
+                    legendSymbol(icon.title, systemName: icon.rawValue, color: .secondary)
+                        .help(icon.explanation)
+                }
+            }
+            Text("Butterfly traces use the same health ranges. Red shading marks artifact intervals.")
+                .foregroundStyle(.secondary)
         }
+        .font(.callout).padding(16).frame(width: 410)
         .accessibilityElement(children: .contain)
     }
 
@@ -1913,8 +2052,8 @@ struct PSADecisionMatrixView: View {
                         ),
                         epochHealthBounds: CGRect(
                             x: max(matrixScrollOffset.x, 0) + leftWidth,
-                            y: max(matrixScrollOffset.y, 0) + 30,
-                            width: max(geometry.size.width - leftWidth, 0), height: 18
+                            y: max(matrixScrollOffset.y, 0),
+                            width: max(geometry.size.width - leftWidth, 0), height: headerHeight
                         )
                     )))
                     .frame(
@@ -1993,8 +2132,8 @@ struct PSADecisionMatrixView: View {
                         width: 11, height: max(size.height - overviewHeaderHeight, 0)
                     ),
                     epochHealthBounds: CGRect(
-                        x: overviewLeftWidth, y: overviewHeaderHeight - 13,
-                        width: max(size.width - overviewLeftWidth, 0), height: 11
+                        x: overviewLeftWidth, y: 0,
+                        width: max(size.width - overviewLeftWidth, 0), height: overviewHeaderHeight
                     )
                 )))
                 .contentShape(Rectangle())
@@ -2193,7 +2332,7 @@ struct PSADecisionMatrixView: View {
         for (row, channel) in channels.enumerated() {
             let y = overviewHeaderHeight + CGFloat(row) * rowHeight
             let color: Color = interpolatedCounts[row] == epochs.count
-                ? .blue : healthColor(model.displayedChannelGoodness(channel))
+                ? .blue : psaHealthColor(model.displayedChannelGoodness(channel))
             context.fill(
                 Path(CGRect(x: overviewLeftWidth - 13, y: y, width: 11, height: max(rowHeight, 0.7))),
                 with: .color(color)
@@ -2203,7 +2342,7 @@ struct PSADecisionMatrixView: View {
             let x = overviewLeftWidth + CGFloat(column) * cellWidth
             context.fill(
                 Path(CGRect(x: x, y: overviewHeaderHeight - 13, width: max(cellWidth, 0.7), height: 11)),
-                with: .color(epochDecisions[column] == .reject ? .red : healthColor(model.epochGoodness(epoch)))
+                with: .color(epochDecisions[column] == .reject ? .red : psaHealthColor(model.epochGoodness(epoch)))
             )
         }
 
@@ -2485,11 +2624,11 @@ struct PSADecisionMatrixView: View {
             let x = leftWidth + CGFloat(column) * cellWidth
             guard x + cellWidth >= visible.minX + leftWidth else { continue }
             let goodness = model.epochGoodness(epoch)
-            let category = String(model.preparation.segments[epoch].category.prefix(3))
+            let category = model.preparation.segments[epoch].category
             context.draw(Text(category).font(.system(size: 8)).foregroundColor(.secondary),
-                         at: CGPoint(x: x + cellWidth / 2, y: pinnedY + 15), anchor: .center)
+                         in: CGRect(x: x + 2, y: pinnedY + 8, width: cellWidth - 4, height: 15))
             let badge = CGRect(x: x + 1, y: pinnedY + 30, width: cellWidth - 2, height: 18)
-            context.fill(Path(badge), with: .color((epochDecisions[column] == .reject ? Color.red : healthColor(goodness)).opacity(0.9)))
+            context.fill(Path(badge), with: .color((epochDecisions[column] == .reject ? Color.red : psaHealthColor(goodness)).opacity(0.9)))
             if epochDecisions[column] == .reject {
                 context.fill(Path(badge), with: .color(.black.opacity(0.28)))
             }
@@ -2525,7 +2664,7 @@ struct PSADecisionMatrixView: View {
                 : "Ch \(channel + 1)"
             let overall = model.displayedChannelGoodness(channel)
             let channelColor: Color = model.isChannelInterpolatedAcrossAllEpochs(channel)
-                ? .blue : healthColor(overall)
+                ? .blue : psaHealthColor(overall)
             if model.selectedChannels.contains(channel) {
                 context.fill(Path(CGRect(x: pinnedX, y: y, width: leftWidth, height: rowHeight)),
                              with: .color(.accentColor.opacity(0.12)))
@@ -2615,17 +2754,9 @@ struct PSADecisionMatrixView: View {
         return VStack(alignment: .leading, spacing: 8) {
             if !category.isEmpty {
                 Text(category).font(.caption).foregroundStyle(.secondary)
+                    .help("Event flag: \(model.preparation.segments[epoch].sourceCode)")
             }
             cellEpochOutcome(epoch)
-            artifactCorrectionInfo(epochs: [epoch])
-            HStack(spacing: 12) {
-                Text("Cell \(model.integratedGoodness(channel: id.channelIndex, epoch: epoch))%")
-                    .help("Integrated cell score: channel-in-epoch evidence, channel prior, and epoch health.")
-                Text("Epoch \(model.epochGoodness(epoch))%")
-                    .help("Segment Health for the whole epoch.")
-            }
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-
             VStack(spacing: 5) {
                 HStack(spacing: 6) {
                     Text("Cell").frame(width: 34, alignment: .leading)
@@ -2671,6 +2802,7 @@ struct PSADecisionMatrixView: View {
             .help("Changes this channel in every epoch, not recording-wide Channel Health.")
 
             Divider()
+            artifactCorrectionInfo(epochs: [epoch])
             let artifacts = model.preparation.artifactEventsByEpoch[epoch, default: []]
             if !artifacts.isEmpty {
                 DisclosureGroup("Artifact events (\(artifacts.count))", isExpanded: $showsArtifactDetails) {
@@ -2678,17 +2810,7 @@ struct PSADecisionMatrixView: View {
                 }
                 .font(.caption)
             }
-            DisclosureGroup("Health & measurements", isExpanded: $showsMeasurementDetails) {
-                VStack(alignment: .leading, spacing: 8) {
-                    LabeledContent("Channel in epoch", value: "\(Int(model.localGoodness(channel: id.channelIndex, epoch: epoch)))%")
-                    LabeledContent(model.channelHealthScopeLabel, value: "\(model.displayedChannelGoodness(id.channelIndex))%")
-                    LabeledContent("Epoch health", value: "\(model.epochGoodness(epoch))%")
-                    LabeledContent("Integrated cell", value: "\(model.integratedGoodness(channel: id.channelIndex, epoch: epoch))%")
-                    evidenceText(id)
-                }
-                .font(.caption.monospacedDigit()).padding(.top, 4)
-            }
-            .font(.caption)
+
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2865,23 +2987,55 @@ struct PSADecisionMatrixView: View {
 
     /// Returns a supplied channel name or a one-based fallback label for missing metadata.
     private func channelName(_ channel: Int) -> String {
-        model.preparation.signal.channelNames?.indices.contains(channel) == true
-            ? model.preparation.signal.channelNames?[channel] ?? "Ch \(channel + 1)"
-            : "Ch \(channel + 1)"
+        model.reviewChannelName(channel)
     }
 
-    /// Presents reviewed and original amplitude/derivative measurements side by side.
-    /// Optional evidence is formatted as Unavailable instead of assuming measurements exist.
-    private func evidenceText(_ id: PSADecisionCellID) -> some View {
-        let reviewed = model.preparation.evidence[id.epochIndex][id.channelIndex]
-        let raw = model.preparation.rawEvidence[id.epochIndex][id.channelIndex]
-        return VStack(alignment: .leading, spacing: 3) {
-            Text("Review evidence").font(.caption.weight(.semibold))
-            Text(reviewed.map { String(format: "min %.1f µV · max %.1f µV\nslope %.1f µV/sample · acceleration %.1f", $0.minimumMicrovolts, $0.maximumMicrovolts, $0.maximumSlopeMicrovoltsPerSample, $0.maximumAccelerationMicrovoltsPerSample) } ?? "Unavailable")
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Text("Before reference/baseline").font(.caption.weight(.semibold))
-            Text(raw.map { String(format: "min %.1f µV · max %.1f µV\nslope %.1f µV/sample · acceleration %.1f", $0.minimumMicrovolts, $0.maximumMicrovolts, $0.maximumSlopeMicrovoltsPerSample, $0.maximumAccelerationMicrovoltsPerSample) } ?? "Unavailable")
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    private func cellHealthAndMeasurements(_ id: PSADecisionCellID) -> some View {
+        let epoch = id.epochIndex
+        let channel = id.channelIndex
+        let reviewed = model.preparation.evidence[epoch][channel]
+        let raw = model.preparation.rawEvidence[epoch][channel]
+        return HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Health").font(.headline)
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+                    healthRow("Channel in epoch", Int(model.localGoodness(channel: channel, epoch: epoch)))
+                    healthRow(model.channelHealthScopeLabel, model.displayedChannelGoodness(channel))
+                    healthRow("Epoch health", model.epochGoodness(epoch))
+                    healthRow("Integrated cell", model.integratedGoodness(channel: channel, epoch: epoch))
+                }
+            }
+            Divider()
+            Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 4) {
+                GridRow {
+                    Text("Measurements").font(.headline)
+                    Text("Source")
+                    Text("Reviewed")
+                }
+                .fontWeight(.semibold)
+                .help("Source values precede reference and baseline correction.")
+                measurementRow("Min (µV)", raw?.minimumMicrovolts, reviewed?.minimumMicrovolts)
+                measurementRow("Max (µV)", raw?.maximumMicrovolts, reviewed?.maximumMicrovolts)
+                measurementRow("Max slope (µV/sample)", raw?.maximumSlopeMicrovoltsPerSample, reviewed?.maximumSlopeMicrovoltsPerSample)
+                measurementRow("Max accel. (µV/sample²)", raw?.maximumAccelerationMicrovoltsPerSample, reviewed?.maximumAccelerationMicrovoltsPerSample)
+            }
+        }
+        .font(.callout.monospacedDigit())
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func healthRow(_ label: String, _ score: Int) -> some View {
+        GridRow {
+            Text(label)
+            Text("\(score)%").gridColumnAlignment(.trailing)
+        }
+    }
+
+    private func measurementRow(_ label: String, _ source: Double?, _ reviewed: Double?) -> some View {
+        GridRow {
+            Text(label).gridColumnAlignment(.leading)
+            Text(source?.formatted(.number.precision(.fractionLength(1))) ?? "—")
+            Text(reviewed?.formatted(.number.precision(.fractionLength(1))) ?? "—")
         }
     }
 
@@ -2979,12 +3133,12 @@ struct PSADecisionMatrixView: View {
         }
     }
 
-    /// Maps health thresholds to the same green/yellow/red palette used by both canvases.
-    private func healthColor(_ goodness: Int) -> Color {
-        switch goodness {
-        case 75...: return .green
-        case 45..<75: return .yellow
-        default: return .red
-        }
+}
+
+func psaHealthColor(_ goodness: Int) -> Color {
+    switch goodness {
+    case 75...: return .green
+    case 45..<75: return .yellow
+    default: return .red
     }
 }

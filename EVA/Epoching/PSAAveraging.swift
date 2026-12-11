@@ -42,6 +42,7 @@ enum PSAAveraging {
         averaged display: PSABuildResult,
         sourceSegmentCount: Int,
         excludedSegmentCount: Int,
+        matrixRejectionLog: PSAExclusionSummary.MatrixRejectionLog? = nil,
         statusMessage: String,
         epoching: EpochingViewModel,
         segHealth: SegmentHealthViewModel,
@@ -73,6 +74,7 @@ enum PSAAveraging {
             summary.acceptedEpochs = sourceSegmentCount
         }
         summary.skippedLabeledBadSegments = excludedSegmentCount
+        summary.matrixRejectionLog = matrixRejectionLog
         summary.outputSegments = display.segments.count
         epoching.psaExclusionSummary = summary
 

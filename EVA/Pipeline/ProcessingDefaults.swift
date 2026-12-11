@@ -52,6 +52,7 @@ final class ProcessingDefaults {
         static let timeFrequencyBands = "timeFrequencyBands.v1"
         static let interpolatedHealthFromNeighbors = "interpolatedHealthFromNeighbors"
         static let autoRunSegmentHealthAfterSegmentation = "autoRunSegmentHealthAfterSegmentation"
+        static let autoOpenDecisionMatrixAfterSegmentation = "autoOpenDecisionMatrixAfterSegmentation"
         static let autoSaveNewNetGeometries = "autoSaveNewNetGeometries"
         static let autoSaveNewNetGeometriesFromNonMFF = "autoSaveNewNetGeometriesFromNonMFF"
     }
@@ -81,6 +82,7 @@ final class ProcessingDefaults {
         static let timeFrequencyBands = EEGFrequencyBand.restingDefaults
         static let interpolatedHealthFromNeighbors = true
         static let autoRunSegmentHealthAfterSegmentation = true
+        static let autoOpenDecisionMatrixAfterSegmentation = true
         static let autoSaveNewNetGeometries = false
         static let autoSaveNewNetGeometriesFromNonMFF = false
     }
@@ -307,6 +309,10 @@ final class ProcessingDefaults {
         set { UserDefaults.standard.set(newValue, forKey: Keys.autoRunSegmentHealthAfterSegmentation) }
     }
 
+    var autoOpenDecisionMatrixAfterSegmentation: Bool {
+        didSet { UserDefaults.standard.set(autoOpenDecisionMatrixAfterSegmentation, forKey: Keys.autoOpenDecisionMatrixAfterSegmentation) }
+    }
+
     // MARK: Net-geometry catalog defaults
     /// When on, `ChannelSetEditorView`'s "save this net" banner (see
     /// `ChannelSetStore`'s header) saves automatically under the recording's
@@ -352,9 +358,11 @@ final class ProcessingDefaults {
             Keys.ocularMovementThresholdConfig: Self.encodedOcularThresholdConfig(Defaults.ocularMovementThresholdConfig),
             Keys.interpolatedHealthFromNeighbors: Defaults.interpolatedHealthFromNeighbors,
             Keys.autoRunSegmentHealthAfterSegmentation: Defaults.autoRunSegmentHealthAfterSegmentation,
+            Keys.autoOpenDecisionMatrixAfterSegmentation: Defaults.autoOpenDecisionMatrixAfterSegmentation,
             Keys.autoSaveNewNetGeometries: Defaults.autoSaveNewNetGeometries,
             Keys.autoSaveNewNetGeometriesFromNonMFF: Defaults.autoSaveNewNetGeometriesFromNonMFF,
         ])
+        autoOpenDecisionMatrixAfterSegmentation = UserDefaults.standard.bool(forKey: Keys.autoOpenDecisionMatrixAfterSegmentation)
         migrateLegacyBlobIfNeeded()
         migrateOcularTopologyDefaultsIfNeeded()
     }
@@ -408,6 +416,7 @@ final class ProcessingDefaults {
         ocularMovementThresholdConfig = Defaults.ocularMovementThresholdConfig
         interpolatedHealthFromNeighbors = Defaults.interpolatedHealthFromNeighbors
         autoRunSegmentHealthAfterSegmentation = Defaults.autoRunSegmentHealthAfterSegmentation
+        autoOpenDecisionMatrixAfterSegmentation = Defaults.autoOpenDecisionMatrixAfterSegmentation
         autoSaveNewNetGeometries = Defaults.autoSaveNewNetGeometries
         autoSaveNewNetGeometriesFromNonMFF = Defaults.autoSaveNewNetGeometriesFromNonMFF
         rhythmicityUsesGPU = Defaults.rhythmicityUsesGPU

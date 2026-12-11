@@ -208,9 +208,57 @@ struct PSACategoryRejectionTests {
         #expect(own.reasons["Out of bounds"] == 1)
         #expect(pooled.reasons["Out of bounds"] == 1)
 
+        let raw = try #require(core.epoching.segmentedEpochSignal)
+        let trials = core.epoching.segmentedEpochSegments
+        #expect(trials.count == 6)
+        #expect(summary.acceptedEpochs == 6)
+        #expect(trials.allSatisfy { $0.category == "pooled" && $0.sourceCode == "stim" })
+        let preparation = PSADecisionMatrixPreparation.make(
+            signal: raw, segments: trials, thresholds: EpochBadChannelThresholds(),
+            detectorSegments: [:], recordingChannelGoodness: [:], electrodePositions: [:],
+            globallyBadChannels: [], segmentHealthGoodnessScores: Array(repeating: 100, count: 6)
+        )
+        let matrix = PSADecisionMatrixModel(preparation: preparation)
+        for index in trials.indices { matrix.setEpochDecision(index == 1 ? .reject : .keep, epoch: index) }
+        #expect(matrix.categorySummaries.count == 1)
+        #expect(matrix.keptEpochCount == 5)
+        #expect(matrix.healthHoverSummary(for: .epoch(0)).contains("Event flag: stim"))
+        let reviewed = try #require(matrix.snapshot().materializedResult())
+        let average = try #require(reviewed.average(colorIndices: [:]))
+        #expect(average.segments.map(\.category) == ["pooled", "stim"])
+        #expect(average.segments.map(\.contributingEpochCount) == [5, 5])
+        #expect(average.message == "2 categories, 5 epochs averaged")
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mff")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MFFWriter.write(signal: raw, segments: trials, kind: .epoched, to: url)
+        let reopened = try MFFReader().loadSignal(from: url)
+        #expect(reopened.epochSegments.count == 6)
+        #expect(reopened.epochSegments.map(\.sourceCode) == trials.map(\.sourceCode))
+        #expect(reopened.epochSegments.map(\.averageCategories) == trials.map(\.averageCategories))
+
         // 14 contributions from 7 events.
         #expect(summary.candidateEvents == 7)
         #expect(summary.categoriesOverlap)
+    }
+
+    @Test func congruentTrialsKeepTheirFlagsAndIndividualAverages() async throws {
+        let core = makeCore()
+        let source = signal(nEvents: 4)
+        let flags = ["LC++", "RC++", "LC++", "LI++"]
+        let events = zip(source.events, flags).map { event, flag in
+            MFFEvent(id: event.id, code: flag, beginTimeSeconds: event.beginTimeSeconds,
+                     rawBeginTime: event.rawBeginTime, sourceFile: event.sourceFile)
+        }
+        _ = await core.applyAutoSteps(segmentScript(extra: [
+            "eventCodes": "LC++,RC++,LI++", "categoryGroup.Congruent": "LC++,RC++", "average": "true"
+        ]), to: source.replacingEvents(events))
+        let trials = core.epoching.segmentedEpochSegments
+        #expect(trials.map(\.category) == ["Congruent", "Congruent", "Congruent", "LI++"])
+        #expect(trials.map(\.sourceCode) == flags)
+        #expect(core.epoching.psaExclusionSummary.keptEpochs == 4)
+        let counts = Dictionary(uniqueKeysWithValues: core.epoching.epochSegments.map { ($0.category, $0.contributingEpochCount) })
+        #expect(counts == ["Congruent": 3, "LC++": 2, "RC++": 1, "LI++": 1])
     }
 
     @Test func summaryStartsEmptyForPackagesSegmentedBeforeThisExisted() {

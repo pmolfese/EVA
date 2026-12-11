@@ -310,7 +310,8 @@ nonisolated enum MFFWriter {
                 category: segment.category,
                 sourceCode: segment.sourceCode,
                 sourceTimeSeconds: segment.sourceTimeSeconds,
-                contributingEpochCount: segment.contributingEpochCount
+                contributingEpochCount: segment.contributingEpochCount,
+                additionalCategories: segment.additionalCategories
             )
         }
     }
@@ -477,7 +478,7 @@ nonisolated enum MFFWriter {
         kind: MFFExportKind,
         to packageURL: URL
     ) throws {
-        struct Seg { let begin: Int; let end: Int; let evt: Int; let count: Int }
+        struct Seg { let begin: Int; let end: Int; let evt: Int; let count: Int; let membershipKey: String }
         var order: [String] = []
         var segsByCategory: [String: [Seg]] = [:]
         var cursor = 0
@@ -487,8 +488,15 @@ nonisolated enum MFFWriter {
             let end = begin + duration
             let evt = begin + Int((Double(block.stimulusOffsetSamples ?? 0) / Double(sampleRate) * 1_000_000).rounded())
             if segsByCategory[block.category] == nil { order.append(block.category) }
+            var membershipKey = ""
+            if !block.additionalCategories.isEmpty {
+                let membership = EpochCategoryMembership(sourceCode: block.sourceCode, sourceTimeSeconds: block.sourceTimeSeconds,
+                                                         additionalCategories: block.additionalCategories)
+                let json = String(decoding: try JSONEncoder().encode(membership), as: UTF8.self)
+                membershipKey = "<key><keyCode>EVA.categoryMembership</keyCode><data dataType=\"string\">\(xmlEscape(json))</data></key>"
+            }
             segsByCategory[block.category, default: []].append(
-                Seg(begin: begin, end: end, evt: evt, count: max(block.contributingEpochCount, 1))
+                Seg(begin: begin, end: end, evt: evt, count: max(block.contributingEpochCount, 1), membershipKey: membershipKey)
             )
             cursor = end
         }
@@ -505,7 +513,7 @@ nonisolated enum MFFWriter {
         <evtBegin>\(seg.evt)</evtBegin>
         <evtEnd>\(seg.evt)</evtEnd>
         <keys>
-          <key><keyCode>#seg</keyCode><data dataType="short">\(seg.count)</data></key>
+          <key><keyCode>#seg</keyCode><data dataType="short">\(seg.count)</data></key>\(seg.membershipKey)
         </keys>
       </seg>
 
@@ -990,6 +998,7 @@ private nonisolated struct ExportBlock: Sendable {
     let sourceCode: String
     let sourceTimeSeconds: Double
     let contributingEpochCount: Int
+    var additionalCategories: [String] = []
     var signalData: [[Float]] = []
 
     var sampleCount: Int {

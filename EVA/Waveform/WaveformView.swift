@@ -577,6 +577,7 @@ struct WaveformView: View {
     @State var channelInspectorOverlayEnabled = true
     @State var channelInspectorShowsStandardError = false
     @State var showsPSASummaryBubble = false
+    @State var showsMatrixRejectionsBubble = false
     @State var showsPerEpochBadChannelsBubble = false
     @State var showsAverageSNRHelp = false
     @State var averageSNRSortOrder: [KeyPathComparator<AverageSNRRow>] = [
@@ -3141,7 +3142,7 @@ struct WaveformView: View {
             TimeFrequencyView(
                 signal: epoching.segmentedEpochSignal ?? signal,
                 recordingSourceRevision: signal.dataRevision.uuidString,
-                segments: epoching.segmentedEpochSegments,
+                segments: epoching.segmentedEpochSegments.categoryContributions,
                 layout: recording.sensorLayout,
                 epoching: epoching,
                 rhythmicity: rhythmicityExplorer

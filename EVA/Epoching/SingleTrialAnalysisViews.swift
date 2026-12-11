@@ -44,7 +44,8 @@ extension WaveformView {
             averagedSignal: epoching.epochedSignal,
             averagedSegments: epoching.epochSegments,
             rawSignal: segmentedEpochSignal,
-            rawSegments: segmentedEpochSegments,
+            rawSegments: segmentedEpochSegments.categoryContributions,
+            trialCount: segmentedEpochSegments.count,
             categories: overlayAvailableCategories(),
             sensorLayout: recording.sensorLayout,
             channelSets: ChannelSetStore.shared.allSets,
@@ -98,6 +99,7 @@ struct SingleTrialAnalysisSheet: View {
     let averagedSegments: [EpochSegment]
     let rawSignal: MFFSignalData?
     let rawSegments: [EpochSegment]
+    let trialCount: Int
     let categories: [String]
     let sensorLayout: SensorLayout?
     let channelSets: [ChannelSet]
@@ -482,7 +484,7 @@ struct SingleTrialAnalysisSheet: View {
             }
             Spacer()
             if let signal = rawSignal {
-                Text("\(rawSegments.count) trials · \(format(signal.samplingRate)) Hz")
+                Text("\(trialCount) trials · \(format(signal.samplingRate)) Hz")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -526,14 +528,13 @@ struct SingleTrialAnalysisSheet: View {
     /// Selects the analysis mode and opens the method-description popover.
     private var modeControls: some View {
         HStack(spacing: 8) {
-            Picker("Analysis Mode", selection: $viewModel.analysisMode) {
-                ForEach(SingleTrialAnalysisMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
+            ViewThatFits(in: .horizontal) {
+                analysisModePicker
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                analysisModePicker
+                    .pickerStyle(.menu)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 620)
 
             Button {
                 showsMethodHelp = true
@@ -547,6 +548,15 @@ struct SingleTrialAnalysisSheet: View {
                 singleTrialMethodHelp()
             }
         }
+    }
+
+    private var analysisModePicker: some View {
+        Picker("Analysis Mode", selection: $viewModel.analysisMode) {
+            ForEach(SingleTrialAnalysisMode.allCases) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+        .labelsHidden()
     }
 
     /// Presents descriptions and references for the analysis methods; it does not run them.

@@ -133,7 +133,7 @@ extension WaveformView {
                     }
 
                     if epoching.showsAveragesDifference {
-                        averagesDifferencePane(signal: signal, segments: segments)
+                        averagesDifferencePane(signal: signal)
                             .frame(minHeight: 420)
                     }
 
@@ -548,8 +548,10 @@ extension WaveformView {
         let showsSNR = !epoching.averageSNRByCategory.isEmpty || epoching.isComputingAverageSNR
         return averagesPanel {
             HStack(alignment: .top, spacing: 16) {
-                averagesEventsLogColumn(segments: segments)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                ScrollView {
+                    averagesEventsLogColumn(segments: segments)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
 
                 if showsSNR {
                     Divider()
@@ -582,7 +584,7 @@ extension WaveformView {
                     averagesLogMetric("Excluded", value: summary.excludedEpochs)
                 }
                 GridRow {
-                    averagesLogMetric("Labeled bad skips", value: summary.skippedLabeledBadSegments)
+                    averagesLogMetric(summary.matrixRejectionLog == nil ? "Labeled bad skips" : "Matrix exclusions", value: summary.skippedLabeledBadSegments)
                     averagesLogMetric("Artifact skips", value: summary.skippedArtifacts)
                     averagesLogMetric("Missing timing", value: summary.skippedTimingMarkers)
                     averagesLogMetric("Out of bounds", value: summary.skippedOutOfBounds)
@@ -598,11 +600,24 @@ extension WaveformView {
                     Text("Artifact skip causes")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text(artifactSkipBreakdownText(summary.skippedArtifactBreakdown))
+                    Text(rejectionBreakdownText(summary.skippedArtifactBreakdown))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+            }
+
+            if let log = summary.matrixRejectionLog, !log.trials.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Matrix rejection reasons")
+                        .fontWeight(.semibold)
+                    Text(rejectionBreakdownText(log.reasonCounts))
+                    Button("Show trials") { showsMatrixRejectionsBubble = true }
+                        .popover(isPresented: $showsMatrixRejectionsBubble) {
+                            averagesLogBubble(title: "Rejected trials (\(log.trials.count))", text: log.trials.joined(separator: "\n\n"))
+                        }
+                }
+                .font(.caption)
             }
 
             Divider()
@@ -760,7 +775,7 @@ extension WaveformView {
 
     /// Formats exclusion reasons from most frequent to least frequent, breaking
     /// count ties by localized name ordering for a stable, readable summary.
-    private func artifactSkipBreakdownText(_ breakdown: [String: Int]) -> String {
+    private func rejectionBreakdownText(_ breakdown: [String: Int]) -> String {
         breakdown
             .sorted {
                 if $0.value == $1.value {

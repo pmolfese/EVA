@@ -19,16 +19,60 @@
 import SwiftUI
 
 /// The subtraction result: a synthetic signal whose `data` is `A − B` per
-/// channel, decimated to the shorter of the two epochs' lengths, and a
+/// channel, trimmed to the shorter of the two epochs' lengths, and a
 /// synthetic single-segment window over it starting at sample 0.
-private struct DifferenceWaveResult {
+struct DifferenceWaveResult {
     let signal: MFFSignalData
     let segment: EpochSegment
+
+    init?(signal: MFFSignalData, segmentA: EpochSegment, segmentB: EpochSegment, label: String) {
+        guard segmentA.startSample >= 0, segmentB.startSample >= 0,
+              segmentA.endSample >= segmentA.startSample, segmentB.endSample >= segmentB.startSample,
+              !signal.data.isEmpty, signal.data.count == signal.numberOfChannels,
+              signal.samplingRate.isFinite, signal.samplingRate > 0,
+              signal.data.allSatisfy({ segmentA.endSample < $0.count && segmentB.endSample < $0.count })
+        else { return nil }
+
+        let lengthA = segmentA.endSample - segmentA.startSample + 1
+        let lengthB = segmentB.endSample - segmentB.startSample + 1
+        let length = min(lengthA, lengthB)
+        guard length > 1 else { return nil }
+
+        var diffChannels: [[Float]] = []
+        diffChannels.reserveCapacity(signal.data.count)
+        for channel in signal.data {
+            var diff = [Float](repeating: 0, count: length)
+            for localSample in 0..<length {
+                let sampleA = segmentA.startSample + localSample
+                let sampleB = segmentB.startSample + localSample
+                diff[localSample] = channel[sampleA] - channel[sampleB]
+            }
+            diffChannels.append(diff)
+        }
+
+        let offset = min(max(segmentA.stimulusOffsetSamples, 0), length - 1)
+        let diffSegment = EpochSegment(
+            startSample: 0,
+            endSample: length - 1,
+            stimulusOffsetSamples: offset,
+            category: label,
+            sourceCode: "diff",
+            sourceTimeSeconds: segmentA.sourceTimeSeconds,
+            colorIndex: 0,
+            contributingEpochCount: min(segmentA.contributingEpochCount, segmentB.contributingEpochCount)
+        )
+        self.signal = signal.reconstructingTimeline(
+            data: diffChannels, events: [], epochSegments: [diffSegment],
+            isSegmented: true, isAveraged: true, isGrandAverage: signal.isGrandAverage,
+            signalTypeSuffix: "diff"
+        )
+        self.segment = diffSegment
+    }
 }
 
 extension WaveformView {
     @ViewBuilder
-    func averagesDifferencePane(signal: MFFSignalData, segments: [EpochSegment]) -> some View {
+    func averagesDifferencePane(signal: MFFSignalData) -> some View {
         averagesPanel {
             let categories = overlayAvailableCategories()
             VStack(alignment: .leading, spacing: 10) {
@@ -63,7 +107,7 @@ extension WaveformView {
                         description: Text("Create at least two averaged categories to compute a difference wave.")
                     )
                     .frame(maxWidth: .infinity, minHeight: 260)
-                } else if let result = differenceWaveResult(signal: signal, segments: segments) {
+                } else if let result = differenceWaveResult(signal: signal) {
                     DifferenceWaveContent(
                         view: self,
                         result: result,
@@ -99,7 +143,7 @@ extension WaveformView {
     /// `A − B` per channel, over the shorter of the two conditions' epoch
     /// windows. `nil` when either condition isn't chosen/available, or one has
     /// too short an epoch to difference meaningfully.
-    private func differenceWaveResult(signal: MFFSignalData, segments: [EpochSegment]) -> DifferenceWaveResult? {
+    private func differenceWaveResult(signal: MFFSignalData) -> DifferenceWaveResult? {
         let categories = overlayAvailableCategories()
         guard let categoryA = epoching.differenceCategoryA ?? categories.first,
               let categoryB = epoching.differenceCategoryB ?? categories.dropFirst().first,
@@ -107,37 +151,8 @@ extension WaveformView {
               let segmentB = epoching.epochSegments.first(where: { $0.category == categoryB })
         else { return nil }
 
-        let lengthA = segmentA.endSample - segmentA.startSample + 1
-        let lengthB = segmentB.endSample - segmentB.startSample + 1
-        let length = min(lengthA, lengthB)
-        guard length > 1 else { return nil }
-
-        var diffChannels: [[Float]] = []
-        diffChannels.reserveCapacity(signal.data.count)
-        for channel in signal.data {
-            var diff = [Float](repeating: 0, count: length)
-            for localSample in 0..<length {
-                let sampleA = segmentA.startSample + localSample
-                let sampleB = segmentB.startSample + localSample
-                guard sampleA < channel.count, sampleB < channel.count else { continue }
-                diff[localSample] = channel[sampleA] - channel[sampleB]
-            }
-            diffChannels.append(diff)
-        }
-
-        let diffSignal = signal.replacingSamples(diffChannels, signalTypeSuffix: "diff")
-        let offset = min(max(segmentA.stimulusOffsetSamples, 0), length - 1)
-        let diffSegment = EpochSegment(
-            startSample: 0,
-            endSample: length - 1,
-            stimulusOffsetSamples: offset,
-            category: "\(epoching.displayCategory(categoryA)) − \(epoching.displayCategory(categoryB))",
-            sourceCode: "diff",
-            sourceTimeSeconds: segmentA.sourceTimeSeconds,
-            colorIndex: 0,
-            contributingEpochCount: min(segmentA.contributingEpochCount, segmentB.contributingEpochCount)
-        )
-        return DifferenceWaveResult(signal: diffSignal, segment: diffSegment)
+        return DifferenceWaveResult(signal: signal, segmentA: segmentA, segmentB: segmentB,
+                                    label: "\(epoching.displayCategory(categoryA)) − \(epoching.displayCategory(categoryB))")
     }
 }
 

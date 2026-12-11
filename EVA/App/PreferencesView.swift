@@ -732,6 +732,11 @@ private struct ProcessingDefaultsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Decision Matrix") {
+                Toggle("Open Decision Matrix automatically after segmentation", isOn: $defaults.autoOpenDecisionMatrixAfterSegmentation)
+                    .help("Applies the next time you segment single trials. You can also open the matrix from the Processing menu.")
+            }
+
             Section {
                 Toggle("Run segment health automatically after segmentation", isOn: $defaults.autoRunSegmentHealthAfterSegmentation)
             } header: {

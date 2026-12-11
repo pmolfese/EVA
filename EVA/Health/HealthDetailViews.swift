@@ -21,7 +21,7 @@ struct SegmentHealthBand: View {
     let showsMouseOverHealth: Bool
     let qualityLabel: SegmentQualityLabel?
     let onLabel: (SegmentQualityLabel?) -> Void
-    var isExcludedFromAverage = false
+    var rejectionExplanation: String?
     var hoveredChannelIndex: Int? = nil
     var decisionControls: ((Int?) -> AnyView)? = nil
     var reviewRequest: PSAWaveformReviewRequest? = nil
@@ -41,7 +41,7 @@ struct SegmentHealthBand: View {
                     .frame(width: result.grade == .good ? 0 : 1)
             }
             .overlay(alignment: .bottom) {
-                if isExcludedFromAverage {
+                if rejectionExplanation != nil {
                     Rectangle().fill(Color.red).frame(height: 3)
                 } else if decisionControls == nil, let qualityLabel {
                     Rectangle()
@@ -86,11 +86,8 @@ struct SegmentHealthBand: View {
                         decisionControls(inspectedChannelIndex)
                         Divider()
                     }
-                    if isExcludedFromAverage {
-                        Label("Excluded from average in Decision Matrix", systemImage: "xmark.rectangle")
-                            .font(.caption).foregroundStyle(.red).padding(12)
-                    }
-                    SegmentHealthPopover(result: result, qualityLabel: qualityLabel, onLabel: onLabel)
+                    SegmentHealthPopover(result: result, rejectionExplanation: rejectionExplanation,
+                                         qualityLabel: qualityLabel, onLabel: onLabel)
                 }
             }
             .onChange(of: showsMouseOverHealth) { _, isEnabled in
@@ -111,11 +108,11 @@ struct SegmentHealthBand: View {
                 }
             }
             .accessibilityLabel("Segment health \(result.goodPercentage) percent good")
-            .accessibilityValue(isExcludedFromAverage ? "Excluded from average" : "")
+            .accessibilityValue(rejectionExplanation.map { "Decision Matrix excluded this trial. \($0)" } ?? "")
     }
 
     private var segmentBackgroundColor: Color {
-        if isExcludedFromAverage || (decisionControls == nil && qualityLabel == .bad) {
+        if rejectionExplanation != nil || (decisionControls == nil && qualityLabel == .bad) {
             return Color.red.opacity(0.22)
         }
         return result.grade.color.opacity(result.grade.segmentOverlayOpacity)
@@ -124,6 +121,7 @@ struct SegmentHealthBand: View {
 
 struct SegmentHealthDetailsView: View {
     let results: [SegmentHealthResult]
+    let rejectionExplanation: (SegmentHealthResult) -> String?
     let isAnalyzing: Bool
     let progress: Double
     let statusMessage: String?
@@ -216,6 +214,7 @@ struct SegmentHealthDetailsView: View {
                             ForEach(results) { result in
                                 SegmentHealthTableRow(
                                     result: result,
+                                    rejectionExplanation: rejectionExplanation(result),
                                     onJump: {
                                         onJump(result)
                                     }
@@ -262,6 +261,7 @@ struct SegmentHealthTableHeader: View {
 
 struct SegmentHealthTableRow: View {
     let result: SegmentHealthResult
+    let rejectionExplanation: String?
     let onJump: () -> Void
     @State private var showsDetails = false
     @State private var pinsDetails = false
@@ -293,12 +293,16 @@ struct SegmentHealthTableRow: View {
             }
             .frame(width: 96, alignment: .leading)
 
-            Text(result.summary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                if let rejectionExplanation {
+                    SegmentHealthRejectionLabel(explanation: rejectionExplanation)
+                }
+                Text(result.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
                 onJump()
@@ -327,7 +331,7 @@ struct SegmentHealthTableRow: View {
             showsDetails = pinsDetails
         }
         .popover(isPresented: $showsDetails, arrowEdge: .trailing) {
-            SegmentHealthPopover(result: result)
+            SegmentHealthPopover(result: result, rejectionExplanation: rejectionExplanation)
         }
         .onChange(of: showsDetails) { _, isShowing in
             if !isShowing {
@@ -352,8 +356,20 @@ struct SegmentHealthTableRow: View {
     }
 }
 
+private struct SegmentHealthRejectionLabel: View {
+    let explanation: String
+
+    var body: some View {
+        Label("Decision Matrix excluded this trial. \(explanation)", systemImage: "xmark.circle.fill")
+            .font(.caption)
+            .foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct SegmentHealthPopover: View {
     let result: SegmentHealthResult
+    var rejectionExplanation: String?
     var qualityLabel: SegmentQualityLabel? = nil
     var onLabel: ((SegmentQualityLabel?) -> Void)? = nil
 
@@ -382,6 +398,10 @@ struct SegmentHealthPopover: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            if let rejectionExplanation {
+                SegmentHealthRejectionLabel(explanation: rejectionExplanation)
             }
 
             Text(result.summary)

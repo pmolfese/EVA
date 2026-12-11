@@ -351,6 +351,9 @@ extension WaveformView {
     func segmentHealthDetailsSheet() -> some View {
         SegmentHealthDetailsView(
             results: segHealth.analysis?.results ?? [],
+            rejectionExplanation: { result in
+                decisionMatrix(for: result)?.rejectionExplanation(for: result.segmentIndex)
+            },
             isAnalyzing: segHealth.isAnalyzing,
             progress: segHealth.progress,
             statusMessage: segHealth.statusMessage,
